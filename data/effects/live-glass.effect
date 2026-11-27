@@ -1,0 +1,282 @@
+// Vidrio con la forma de la fuente sobre la escena que tiene debajo.
+// Algoritmo de liquid-glass-forma.shader (obs-liquid-glass), adaptado para trabajar en los píxeles
+// de la fuente: `image` es la fuente (su alfa es la forma) y `bg` es la escena sin la fuente.
+// Las distancias de los ajustes van en píxeles de la escena; px_scale las pasa a píxeles de la
+// fuente, así el vidrio se ve igual aunque la fuente esté escalada.
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d bg;
+
+uniform float4x4 local_to_scene;   // píxel de la fuente -> píxel de la escena
+uniform float2 size;               // tamaño de la fuente (px)
+uniform float2 scene_size;         // tamaño de la escena (px)
+uniform float px_scale;            // px de la fuente por px de la escena
+uniform float elapsed_time;
+
+uniform float blur_radius;
+uniform float bezel;
+uniform float refraction;
+uniform float magnification;
+uniform float dispersion;
+uniform float saturation_amount;
+uniform float4 tint_color;
+uniform float tint_amount;
+uniform float tint_edge;
+uniform float highlight;
+uniform float light_angle;
+uniform float light_speed;
+uniform float back_light;
+uniform float bezel_profile;
+uniform float frost_amount;
+uniform float liquid_wave;
+uniform float liquid_speed;
+uniform bool smooth_bevel;
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+// Hash sin seno (Dave Hoskins): igual en cualquier GPU y backend
+float hash12(float2 p)
+{
+	float3 p3 = frac(float3(p.x, p.y, p.x) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return frac((p3.x + p3.y) * p3.z);
+}
+
+// Cobertura de la forma: 0 = sin vidrio, 1 = vidrio
+float shapeAt(float2 uv)
+{
+	return image.Sample(def_sampler, uv).a;
+}
+
+float shapeAtLod(float2 uv)
+{
+	return image.SampleLevel(def_sampler, uv, 0.0).a;
+}
+
+// La escena bajo un punto de la fuente (en píxeles de la fuente)
+float3 sceneAt(float2 p)
+{
+	// matrix4 de OBS llega a la GPU como columnas: por eso la matriz va a la izquierda
+	float2 s = mul(local_to_scene, float4(p, 0.0, 1.0)).xy;
+	return bg.SampleLevel(def_sampler, s / scene_size, 0.0).rgb;
+}
+
+// Normal exterior (xy) y altura suave (z) del bisel con 32 muestras de peso cónico
+float3 bevelAt(float2 uv, float radius_px, float2 texel)
+{
+	float w_sum = 1.0;
+	float h_acc = shapeAt(uv);
+	float2 g_acc = float2(0.0, 0.0);
+	float fi = 0.0;
+	for (int i = 0; i < 32; i++) {
+		float a = fi * 2.39996323;
+		float t = sqrt((fi + 0.5) / 32.0);
+		float2 dir = float2(cos(a), sin(a));
+		float s = shapeAt(uv + dir * (t * radius_px) * texel);
+		float w = 1.0 - t * 0.75;
+		h_acc += s * w;
+		w_sum += w;
+		g_acc += dir * ((1.0 - s) * w);
+		fi += 1.0;
+	}
+	float h = h_acc / w_sum;
+	float2 n = g_acc / max(length(g_acc), 0.0001);
+	return float3(n.x, n.y, h);
+}
+
+// Bisel por distancia a la orilla con 12 rayos: normal exterior (xy) y distancia en px (z).
+// Sin facetas en formas curvas con bisel ancho.
+float3 bevelRays(float2 uv, float radius_px, float2 texel)
+{
+	float step_len = radius_px * 0.25;
+	float kd = 0.04 * radius_px + 1.0;
+	float kn = 0.15 * radius_px + 1.0;
+	float r_min = radius_px;
+	float d_acc = 0.0;
+	float wd_sum = 0.0;
+	float2 n_acc = float2(0.0, 0.0);
+	float fk = 0.0;
+
+	for (int k = 0; k < 12; k++) {
+		float a = (fk + 0.5) * 0.52359878;
+		float2 u = float2(cos(a), sin(a));
+		float2 dir = u * texel;
+		float lo = 0.0;
+		float hi = radius_px;
+		float s_lo = 1.0;
+		float s_hi = 0.0;
+		float prev = 1.0;
+		bool found = false;
+		float fj = 1.0;
+		for (int j = 0; j < 4; j++) {
+			if (!found) {
+				float s = shapeAtLod(uv + dir * (step_len * fj));
+				if (s < 0.5) {
+					found = true;
+					lo = step_len * (fj - 1.0);
+					hi = step_len * fj;
+					s_lo = prev;
+					s_hi = s;
+				}
+				prev = s;
+			}
+			fj += 1.0;
+		}
+		float r = radius_px;
+		if (found) {
+			for (int b = 0; b < 4; b++) {
+				float mid = 0.5 * (lo + hi);
+				float s = shapeAtLod(uv + dir * mid);
+				if (s >= 0.5) {
+					lo = mid;
+					s_lo = s;
+				} else {
+					hi = mid;
+					s_hi = s;
+				}
+			}
+			r = lo + (hi - lo) * saturate((s_lo - 0.5) / max(s_lo - s_hi, 0.0001));
+		}
+
+		if (r < r_min) {
+			d_acc *= exp(-(r_min - r) / kd);
+			wd_sum *= exp(-(r_min - r) / kd);
+			n_acc *= exp(-(r_min - r) / kn);
+			r_min = r;
+		}
+		float wd = exp(-(r - r_min) / kd);
+		d_acc += wd * r;
+		wd_sum += wd;
+		if (found)
+			n_acc += u * exp(-(r - r_min) / kn);
+		fk += 1.0;
+	}
+	float2 n = n_acc / max(length(n_acc), 0.0001);
+	return float3(n.x, n.y, d_acc / wd_sum);
+}
+
+// Desenfoque de la escena: 32 muestras en espiral con peso gaussiano, en px de la fuente
+float3 sceneBlur(float2 p, float radius_px, float rot_offset, float t_offset)
+{
+	if (radius_px < 0.5)
+		return sceneAt(p);
+
+	float3 acc = float3(0.0, 0.0, 0.0);
+	float w_sum = 0.0;
+	float fi = 0.0;
+	for (int i = 0; i < 32; i++) {
+		float a = fi * 2.39996323 + rot_offset;
+		float t = sqrt((fi + t_offset) / 32.0);
+		float w = exp(-2.5 * t * t);
+		acc += sceneAt(p + float2(cos(a), sin(a)) * (t * radius_px)) * w;
+		w_sum += w;
+		fi += 1.0;
+	}
+	return acc / w_sum;
+}
+
+float4 PSGlass(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 texel = 1.0 / size;
+	float2 pos = uv * size;
+	float cover = shapeAt(uv);
+	if (cover <= 0.001)
+		return float4(0.0, 0.0, 0.0, 0.0);
+
+	// Normal y "edge" (1 en la orilla, 0 en la zona plana)
+	float R = max(bezel * px_scale, 1.0);
+	float2 n;
+	float edge;
+	if (smooth_bevel) {
+		float3 b = bevelRays(uv, R, texel);
+		n = b.xy;
+		edge = 1.0 - saturate(b.z / R);
+	} else {
+		float3 b = bevelAt(uv, R, texel);
+		n = b.xy;
+		edge = saturate((1.0 - b.z) * 2.0);
+	}
+	float lens_circ = 1.0 - sqrt(saturate(1.0 - edge * edge));
+	float lens = lerp(edge * edge, lens_circ, bezel_profile);
+
+	// Ondulación líquida: anclada a la fuente, así se mueve con ella
+	float2 wave_offset = float2(0.0, 0.0);
+	if (liquid_wave > 0.001) {
+		float t = elapsed_time * liquid_speed;
+		float2 wp = pos / px_scale * 0.035;
+		float2 w = float2(sin(wp.x + t) * cos(wp.y * 0.8 - t * 0.7),
+				  cos(wp.y + t * 0.9) * sin(wp.x * 0.8 + t * 0.6));
+		wave_offset = w * liquid_wave * px_scale * (0.35 + 0.65 * edge);
+		float2 nw = n + w * saturate(liquid_wave * 0.015);
+		n = nw / max(length(nw), 0.0001);
+	}
+
+	// Refracción en el bisel (px de la fuente)
+	float2 disp = n * (refraction * px_scale * lens) + wave_offset;
+
+	// Magnificación hacia el centro de la fuente
+	float2 p_in = pos - (pos - size * 0.5) * (1.0 - 1.0 / max(magnification, 0.01));
+
+	float noise = hash12(pos);
+	float rot = (frost_amount > 0.001) ? (noise * 6.2831853 * saturate(frost_amount * 2.0)) : 0.0;
+	float ign = frac(52.9829189 * frac(dot(floor(pos), float2(0.06711056, 0.00583715))));
+	rot += ign * 6.2831853;
+	float t_off = frac(ign * 7.0);
+
+	float blur = blur_radius * px_scale;
+	float3 col;
+	if (dispersion < 0.001 || length(disp) / px_scale * dispersion < 0.15) {
+		col = sceneBlur(p_in + disp, blur, rot, t_off);
+	} else {
+		col.r = sceneBlur(p_in + disp * (1.0 + dispersion), blur, rot, t_off).r;
+		col.g = sceneBlur(p_in + disp, blur, rot, t_off).g;
+		col.b = sceneBlur(p_in + disp * (1.0 - dispersion), blur, rot, t_off).b;
+	}
+
+	// Saturación, tinte y grano de escarcha
+	float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+	col = lerp(float3(lum, lum, lum), col, saturation_amount);
+	float tint_k = tint_amount * tint_color.a * (1.0 - tint_edge * edge);
+	col = lerp(col, tint_color.rgb, tint_k);
+	if (frost_amount > 0.001)
+		col += (noise - 0.5) * frost_amount * 0.12;
+
+	// Brillo especular según la luz
+	float ang = radians(light_angle + light_speed * elapsed_time);
+	float2 L = float2(cos(ang), -sin(ang));
+	float facing = max(dot(n, L), 0.0) + back_light * max(dot(n, -L), 0.0);
+	float rim = pow(edge, 4.0) * facing;
+	float edge_glint = smoothstep(0.85, 1.0, edge);
+	col += highlight * (rim * 0.45 + edge_glint * 0.2 * (back_light + facing));
+
+	col = saturate(col);
+	return float4(col * cover, cover);   // premultiplicado
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGlass(v_in);
+	}
+}

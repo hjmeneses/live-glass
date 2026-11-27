@@ -1,0 +1,100 @@
+# Live Glass
+
+*A glass filter for OBS Studio that goes straight on a source and refracts whatever is underneath it.*
+
+Filtro para **OBS Studio** que convierte una fuente en vidrio: la forma de la fuente (texto, PNG con transparencia, figuras…) refracta, desenfoca y tiñe la escena que tiene debajo. Se pone directo en la fuente, sin escenas aparte: si mueves, escalas, rotas o recortas la fuente, el vidrio la sigue.
+
+*[English below](#english)*
+
+## Descarga e instalación
+
+Descarga el último [release](https://github.com/hjmeneses/live-glass/releases/latest) (compilado para OBS 33):
+
+- **Windows:** con OBS cerrado, descomprime el `.zip` en `C:\ProgramData\obs-studio\plugins`.
+- **Ubuntu:** `sudo apt install ./live-glass-<versión>-x86_64-linux-gnu.deb`.
+- **macOS:** instala el `.pkg` (compilado para macOS pero sin probar).
+
+En la fuente: **Filtros → + → Vidrio vivo** (en inglés, **Live Glass**).
+
+## Cómo funciona
+
+Un filtro de OBS solo ve los píxeles de su propia fuente, así que el vidrio no puede leer lo que hay debajo. Este filtro lo resuelve dibujando él mismo la escena donde está la fuente, en una textura aparte y sin la fuente (si no, se vería a sí misma). Con la posición, escala, rotación y recorte de la fuente en esa escena sabe qué parte del fondo cae bajo cada píxel, y ahí aplica el vidrio de [obs-liquid-glass](https://github.com/hjmeneses/obs-liquid-glass) (`liquid-glass-forma.shader`): bisel con refracción, desenfoque, dispersión de color, tinte y brillo de borde.
+
+- **Escena que refracta:** en automático usa la escena al aire si la fuente está en ella; si no, la primera escena que la tenga. También puedes elegirla.
+- **Qué se ve a través:** toda la escena menos la propia fuente, incluidas las capas que estén encima de ella.
+- **Costo:** dibuja la escena una vez más por cada fuente con el filtro.
+- **Grupos:** el filtro toma en cuenta el grupo cuando la fuente está dentro de uno (todavía sin probar). Si la fuente está en una escena anidada, el vidrio refracta esa escena anidada, no la de afuera.
+
+## Propiedades
+
+Las distancias van en píxeles de la escena, así el vidrio se ve igual aunque escales la fuente.
+
+| Propiedad | Qué hace |
+|---|---|
+| Escena que refracta | Automática o una escena elegida |
+| Desenfoque | Radio del desenfoque del fondo |
+| Ancho del bisel / Perfil del bisel | Qué tan ancha es la orilla que refracta; 0 = perfil suave, 1 = convexo tipo iOS |
+| Refracción | Cuánto se desvía el fondo en el bisel (negativo = lupa) |
+| Magnificación del interior | Zoom del interior hacia el centro de la fuente |
+| Dispersión de color | Separa rojo, verde y azul en el bisel |
+| Saturación | Saturación del fondo a través del vidrio |
+| Color del tinte / Cantidad de tinte / Tinte en el bisel | Tinte del vidrio; el último lo desvanece hacia la orilla |
+| Brillo de borde / Ángulo de la luz / Giro de la luz / Luz del lado opuesto | Reflejo en la orilla |
+| Grano de escarcha | Vidrio esmerilado |
+| Ondulación líquida / Velocidad | Deformación animada |
+| Bisel suave | Sin facetas en formas curvas, a cambio de más lecturas |
+
+## Compilar
+
+Con la [plantilla oficial de plugins de OBS](https://github.com/obsproject/obs-plugintemplate): `cmake --preset windows-x64` y `cmake --build build_x64 --config RelWithDebInfo`. El código está en `src/` y el shader en `data/effects/live-glass.effect`.
+
+`tools/test_glass.py` prueba el filtro contra un OBS abierto (obs-websocket 5): arma su propia escena de prueba y comprueba que con el vidrio en neutro se vea el fondo exacto, también con la fuente movida, escalada, rotada y recortada.
+
+## Transparencia y uso de IA
+
+Siguiendo las [directrices de recursos de OBS](https://obsproject.com/forum/resources/) y la [política de IA de OBS Studio](https://github.com/obsproject/obs-studio/blob/master/CONTRIBUTING.md#aimachine-learning-policy):
+
+- **Asistencia de IA:** Este plugin se desarrolló con apoyo de asistentes de programación de IA para la implementación en C y del shader, las pruebas, el CI multiplataforma y la documentación, bajo dirección, revisión y pruebas del autor.
+- **Verificación y pruebas:** Incluye pruebas automáticas contra OBS (`tools/test_glass.py`), compilación en CI para Windows, macOS y Ubuntu, y pruebas en vivo en OBS Studio 33 (paquete de macOS compilado pero sin probar en hardware).
+
+---
+
+## English
+
+A filter for **OBS Studio** that turns a source into glass: the source's shape (text, PNG with transparency, shapes…) refracts, blurs and tints the scene underneath it. It goes straight on the source, no extra scenes: move, scale, rotate or crop the source and the glass follows.
+
+### Install
+
+Download the latest [release](https://github.com/hjmeneses/live-glass/releases/latest) (built for OBS 33):
+
+- **Windows:** with OBS closed, unzip the `.zip` into `C:\ProgramData\obs-studio\plugins`.
+- **Ubuntu:** `sudo apt install ./live-glass-<version>-x86_64-linux-gnu.deb`.
+- **macOS:** install the `.pkg` (built for macOS but untested).
+
+On the source: **Filters → + → Live Glass**.
+
+### How it works
+
+An OBS filter only sees its own source's pixels, so glass can't read what is under it. This filter draws the scene the source is in by itself, into a separate texture and without the source. From the source's position, scale, rotation and crop in that scene it knows which part of the background falls under each pixel, and applies the glass from [obs-liquid-glass](https://github.com/hjmeneses/obs-liquid-glass) (`liquid-glass-shape.shader`): refracting bezel, blur, color dispersion, tint and edge highlight.
+
+- **Scene to refract:** Automatic uses the program scene if the source is in it, otherwise the first scene that contains it. You can also pick one.
+- **What shows through:** the whole scene except the source itself, including layers above it.
+- **Cost:** the scene is drawn once more for each source with the filter.
+- **Groups:** the filter accounts for the group when the source is inside one (not tested yet). In a nested scene, the glass refracts that nested scene, not the outer one.
+
+Distances are in scene pixels, so the glass looks the same when you scale the source.
+
+### Build
+
+With the [official OBS plugin template](https://github.com/obsproject/obs-plugintemplate): `cmake --preset windows-x64` and `cmake --build build_x64 --config RelWithDebInfo`. `tools/test_glass.py` tests the filter against a running OBS (obs-websocket 5).
+
+### Development Transparency & AI Disclosure
+
+In compliance with the [OBS Project Resource Guidelines](https://obsproject.com/forum/resources/) and the [OBS AI/Machine Learning Policy](https://github.com/obsproject/obs-studio/blob/master/CONTRIBUTING.md#aimachine-learning-policy):
+
+- **AI Assistance:** This plugin was developed with the assistance of AI coding tools for the C and shader implementation, tests, cross-platform CI, and documentation, under the author's direction, review, and testing.
+- **Verification & Testing:** Includes automated tests against OBS (`tools/test_glass.py`), CI builds for Windows, macOS and Ubuntu, and live testing in OBS Studio 33 (macOS package built but not tested on hardware).
+
+## License
+
+GPL-2.0, like OBS Studio.
