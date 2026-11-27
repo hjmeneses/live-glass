@@ -10,6 +10,10 @@ de la escena con el vidrio contra la escena sin la figura.
   AC3 transformaciones: la identidad se mantiene con la figura movida, escalada y rotada.
   AC4 recorte: la identidad se mantiene con la figura recortada.
   AC5 dos vidrios: dos figuras con el filtro en la misma escena; ninguna desaparece.
+  AC6 ciclo: el fondo lleva un filtro (liquid-glass-forma) que usa la figura con vidrio como
+      forma; el vidrio sigue viéndose.
+  AC7 fuente que se dibuja sola (fuente de color): con el vidrio en neutro se ve el fondo, no el
+      color de la fuente.
 
 Uso: python tools/test_glass.py [carpeta-de-capturas]
 """
@@ -24,6 +28,11 @@ BG = "TEST LG fondo"
 SHAPE = "TEST LG figura"
 SHAPE2 = "TEST LG figura 2"
 FILTER = "Vidrio"
+CYCLE = "TEST LG ciclo"
+COLOR = "TEST LG color"
+# Shader de obs-liquid-glass que usa otra fuente como forma (para AC6); variable LIQUID_GLASS_FORMA
+FORMA = os.environ.get("LIQUID_GLASS_FORMA",
+                       os.path.join(os.path.expanduser("~"), "obs-liquid-glass", "liquid-glass-forma.shader"))
 W, H = 1920, 1080
 
 FLAT = {"blur_radius": 0.0, "refraction": 0.0, "tint_amount": 0.0, "highlight": 0.0, "saturation": 1.0,
@@ -99,12 +108,12 @@ class Rig:
         self._remove()
 
     def _remove(self):
-        for name in (SHAPE, SHAPE2):
+        for name in (SHAPE, SHAPE2, COLOR):
             try:
                 self.o.call("RemoveSourceFilter", sourceName=name, filterName=FILTER)
             except RuntimeError:
                 pass
-        for req, kw in (("RemoveInput", {"inputName": SHAPE2}), ("RemoveInput", {"inputName": SHAPE}),
+        for req, kw in (("RemoveInput", {"inputName": COLOR}), ("RemoveInput", {"inputName": SHAPE2}), ("RemoveInput", {"inputName": SHAPE}),
                         ("RemoveInput", {"inputName": BG}), ("RemoveScene", {"sceneName": SCENE})):
             try:
                 self.o.call(req, **kw)
@@ -127,6 +136,10 @@ class Rig:
         time.sleep(wait)
 
     def grab(self):
+        # La escena de prueba no está al aire: el vidrio captura su fondo en el cuadro siguiente a
+        # que alguien lo dibuja, así que primero se dibuja una vez para despertarlo
+        self.o.call("GetSourceScreenshot", sourceName=SCENE, imageFormat="png", imageWidth=64)
+        time.sleep(0.15)
         d = self.o.call("GetSourceScreenshot", sourceName=SCENE, imageFormat="png", imageWidth=W)["imageData"]
         return np.asarray(Image.open(io.BytesIO(base64.b64decode(d.split(",", 1)[1]))).convert("RGB")).astype(np.float32)
 
@@ -156,6 +169,10 @@ def compare(rig, name):
     rig.show(False)
     ref = rig.grab()
     rig.show(True)
+    # La escena de prueba no está en pantalla: el vidrio captura el fondo en el cuadro siguiente
+    # a que alguien lo dibuja, así que la primera captura solo lo despierta
+    rig.grab()
+    time.sleep(0.2)
     img = rig.grab()
     rig.save(img, name)
     d = np.abs(img - ref).mean(axis=2)
@@ -218,6 +235,46 @@ def main():
         a = float(d[350:650, 450:950].mean())
         b = float(d[550:850, 1150:1650].mean())
         report("AC5", a >= 3.0 and b >= 3.0, f"dos vidrios: figura 1={a:.2f} figura 2={b:.2f} (>=3 cada una)")
+        o.call("RemoveInput", inputName=SHAPE2)
+        time.sleep(0.6)
+
+        # AC6 ciclo: el fondo lleva un filtro que usa como entrada la figura con vidrio (como un
+        # grupo que es la máscara o la forma del filtro de otra fuente). El vidrio no debe
+        # desaparecer ni dejar de cambiar el fondo.
+        if FORMA and os.path.exists(FORMA):
+            o.call("CreateSourceFilter", sourceName=BG, filterName=CYCLE, filterKind="shader_filter",
+                   filterSettings={"from_file": True, "shader_file_name": FORMA.replace("\\", "/"),
+                                   "shape_source_source": SHAPE})
+            time.sleep(1.5)
+            img = r.grab()
+            r.save(img, "ac6")
+            r.show(False)
+            ref = r.grab()
+            r.show(True)
+            o.call("RemoveSourceFilter", sourceName=BG, filterName=CYCLE)
+            d = np.abs(img - ref).mean(axis=2)
+            a = float(d[350:650, 450:950].mean())
+            report("AC6", a >= 3.0, f"ciclo con otro filtro que usa la figura: figura={a:.2f} (>=3)")
+        else:
+            print("[----] AC6  sin obs-shaderfilter/liquid-glass-forma.shader: se omite")
+
+        # AC7 fuente que se dibuja sola (color, squircle, navegador…): con el vidrio en neutro se
+        # ve el fondo, no el color de la propia fuente
+        res = o.call("CreateInput", sceneName=SCENE, inputName=COLOR, inputKind="color_source_v3",
+                     inputSettings={"color": 0xFF2D2D2D, "width": 500, "height": 300}, sceneItemEnabled=True)
+        itc = res["sceneItemId"]
+        o.call("CreateSourceFilter", sourceName=COLOR, filterName=FILTER, filterKind="live_glass_filter",
+               filterSettings=FLAT)
+        r.show(False)
+        r.place(item=itc, x=1200, y=600, wait=1.0)
+        img = r.grab()
+        r.save(img, "ac7")
+        r.show(False, item=itc)
+        ref = r.grab()
+        o.call("RemoveInput", inputName=COLOR)
+        d = np.abs(img - ref).mean(axis=2)
+        a = float(d[610:890, 1210:1690].mean())
+        report("AC7", a <= 1.0, f"fuente de color con vidrio neutro: dentro={a:.2f} (<=1)")
 
     print(f"\nCapturas en {folder}")
     print("Todo pasa" if ok else "HAY FALLAS")

@@ -23,7 +23,8 @@ Un filtro de OBS solo ve los píxeles de su propia fuente, así que el vidrio no
 - **Escena que refracta:** en automático usa la escena al aire si la fuente está en ella; si no, la primera escena que la tenga. También puedes elegirla.
 - **Qué se ve a través:** toda la escena menos la propia fuente, incluidas las capas que estén encima de ella.
 - **Costo:** dibuja la escena una vez más por cada fuente con el filtro.
-- **Grupos:** el filtro toma en cuenta el grupo cuando la fuente está dentro de uno (todavía sin probar). Si la fuente está en una escena anidada, el vidrio refracta esa escena anidada, no la de afuera.
+- **Grupos:** el filtro toma en cuenta el grupo cuando la fuente está dentro de uno y refracta la escena de afuera, no solo el grupo. Si la fuente está en una escena anidada, el vidrio refracta esa escena anidada, no la de afuera.
+- **Límite conocido:** si la fuente se dibuja sola (color, squircle, navegador, video) y además su elemento tiene recorte, filtro de escala o un modo de fusión distinto de Normal, la fuente puede verse en su propio fondo.
 
 ## Propiedades
 
@@ -80,7 +81,8 @@ An OBS filter only sees its own source's pixels, so glass can't read what is und
 - **Scene to refract:** Automatic uses the program scene if the source is in it, otherwise the first scene that contains it. You can also pick one.
 - **What shows through:** the whole scene except the source itself, including layers above it.
 - **Cost:** the scene is drawn once more for each source with the filter.
-- **Groups:** the filter accounts for the group when the source is inside one (not tested yet). In a nested scene, the glass refracts that nested scene, not the outer one.
+- **Groups:** the filter accounts for the group when the source is inside one and refracts the outer scene, not just the group. In a nested scene, the glass refracts that nested scene, not the outer one.
+- **Known limit:** if the source draws itself (color, squircle, browser, video) and its scene item also has crop, a scale filter or a blend mode other than Normal, the source may show up in its own background.
 
 Distances are in scene pixels, so the glass looks the same when you scale the source.
 

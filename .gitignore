@@ -27,3 +27,5 @@
 /cmake/.CMakeBuildNumber
 !/images
 !/tools
+
+__pycache__/

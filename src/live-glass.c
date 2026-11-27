@@ -69,6 +69,11 @@ struct live_glass {
 	obs_weak_source_t *scene_weak;
 	struct matrix4 xform; // píxel de la fuente (sin recorte) -> píxel de la escena
 	bool found;
+	bool item_textured; // el elemento (o su grupo) se dibuja con textura propia de OBS
+	bool wanted;        // alguien dibujó la fuente desde la última captura
+	bool has_bg;        // la última captura del fondo salió bien
+	char *last_state;   // último estado anotado en el log
+	uint32_t bg_w, bg_h;
 	float elapsed;
 	float blur_radius, bezel, refraction, magnification, dispersion, saturation;
 	struct vec4 tint_color;
@@ -106,6 +111,20 @@ static void item_matrix(obs_scene_t *scene, obs_sceneitem_t *item, struct matrix
 	matrix4_mul(out, &t, &m);
 }
 
+// ¿OBS dibuja este elemento a través de una textura propia? (misma regla que item_texture_enabled
+// en obs-scene.c). Esa textura se reinicia una vez por cuadro en el tick de la escena.
+static bool item_uses_texture(obs_sceneitem_t *item)
+{
+	struct obs_sceneitem_crop c;
+	obs_sceneitem_get_crop(item, &c);
+	obs_source_t *src = obs_sceneitem_get_source(item);
+	bool nested_scene = obs_source_get_type(src) == OBS_SOURCE_TYPE_SCENE && !obs_source_is_group(src);
+	return c.left || c.top || c.right || c.bottom || obs_sceneitem_get_bounds_crop(item) ||
+	       obs_sceneitem_get_scale_filter(item) != OBS_SCALE_DISABLE ||
+	       obs_sceneitem_get_blending_method(item) == OBS_BLEND_METHOD_SRGB_OFF ||
+	       obs_sceneitem_get_blending_mode(item) != OBS_BLEND_NORMAL || nested_scene;
+}
+
 // Busca la fuente en una escena (también dentro de sus grupos); si está, guarda la escena
 // (débil) y la matriz. Sin referencias fuertes al elemento.
 static bool find_in_scene(struct live_glass *lg, obs_source_t *scene_source, const char *name)
@@ -117,6 +136,8 @@ static bool find_in_scene(struct live_glass *lg, obs_source_t *scene_source, con
 	if (!item)
 		return false;
 	item_matrix(scene, item, &lg->xform);
+	obs_sceneitem_t *group = obs_sceneitem_get_group(scene, item);
+	lg->item_textured = item_uses_texture(item) || (group && item_uses_texture(group));
 	obs_weak_source_release(lg->scene_weak);
 	lg->scene_weak = obs_source_get_weak_source(scene_source);
 	lg->found = true;
@@ -130,6 +151,10 @@ typedef DARRAY(obs_weak_source_t *) weak_array_t;
 static bool collect_scene_cb(void *param, obs_source_t *source)
 {
 	weak_array_t *arr = param;
+	// obs_enum_scenes también da los grupos: el vidrio debe refractar la escena de afuera, no
+	// solo lo que hay dentro del grupo (obs_scene_find_source_recursive ya busca en los grupos)
+	if (obs_source_is_group(source))
+		return true;
 	obs_weak_source_t *w = obs_source_get_weak_source(source);
 	da_push_back(*arr, &w);
 	return true;
@@ -241,7 +266,92 @@ static void lg_destroy(void *data)
 	gs_texrender_destroy(lg->background);
 	obs_leave_graphics();
 	bfree(lg->scene_name);
+	bfree(lg->last_state);
 	bfree(lg);
+}
+
+// Dibuja el fondo (la escena sin esta fuente) en lg->background.
+//
+// Hay dos momentos para hacerlo y cada uno falla en un caso, así que se elige según el elemento:
+//
+// - En video_tick (lo normal): fuera del dibujo de la fuente. Desde video_render no se puede en
+//   general, porque mientras OBS pasa una fuente por sus filtros, si alguien la vuelve a dibujar
+//   la dibuja sin filtros: las fuentes que se dibujan solas (squircle, color, navegador, video…)
+//   saldrían en su propio fondo y el vidrio se vería del color de la fuente.
+// - En video_render, cuando el elemento (o su grupo) se dibuja con textura propia de OBS (recorte,
+//   filtro de escala, modo de fusión, escena anidada): esa textura se reinicia una vez por cuadro
+//   en el tick de la escena, y capturando en el tick el fondo se quedaba con la copia vieja de la
+//   propia fuente, o la fuente se quedaba vacía en el cuadro.
+static void capture_background(struct live_glass *lg)
+{
+	obs_source_t *scene = lg->found ? obs_weak_source_get_source(lg->scene_weak) : NULL;
+	if (!scene) {
+		lg->has_bg = false;
+		return;
+	}
+	uint32_t cw = obs_source_get_width(scene);
+	uint32_t ch = obs_source_get_height(scene);
+	if (cw && ch) {
+		lg->capturing = true;
+		gs_texrender_reset(lg->background);
+		if (gs_texrender_begin(lg->background, cw, ch)) {
+			struct vec4 clear;
+			vec4_zero(&clear);
+			gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+			gs_ortho(0.0f, (float)cw, 0.0f, (float)ch, -100.0f, 100.0f);
+			gs_blend_state_push();
+			gs_reset_blend_state();
+			obs_source_video_render(scene);
+			gs_blend_state_pop();
+			gs_texrender_end(lg->background);
+			lg->bg_w = cw;
+			lg->bg_h = ch;
+			lg->has_bg = true;
+		}
+		lg->capturing = false;
+	}
+	// Referencia solo durante esta captura, como en find_target: nunca se queda de un cuadro a otro
+	obs_source_release(scene);
+}
+
+// Captura en el tick: solo si la fuente se ve o alguien la dibujó desde la última captura
+// (captura de pantalla, entrada de otro filtro); si no, no se gasta GPU y se conserva el fondo.
+static void tick_capture(struct live_glass *lg)
+{
+	bool wanted = lg->wanted;
+	lg->wanted = false;
+	if (!lg->found) {
+		lg->has_bg = false;
+		return;
+	}
+	if (lg->item_textured)
+		return;
+	obs_source_t *parent = obs_filter_get_parent(lg->context);
+	if (!parent || (!wanted && !obs_source_showing(parent)))
+		return;
+	obs_enter_graphics();
+	capture_background(lg);
+	obs_leave_graphics();
+}
+
+// Anota en el log de OBS cuando cambia qué escena refracta el vidrio o si tiene fondo, para
+// poder diagnosticar una fuente que se ve sin vidrio
+static void log_state(struct live_glass *lg)
+{
+	obs_source_t *scene = lg->found ? obs_weak_source_get_source(lg->scene_weak) : NULL;
+	struct dstr state = {0};
+	obs_source_t *target = obs_filter_get_target(lg->context);
+	dstr_printf(&state, "scene '%s' %ux%u, background %s, input %ux%u",
+		    scene ? obs_source_get_name(scene) : "(none)", lg->bg_w, lg->bg_h, lg->has_bg ? "yes" : "no",
+		    target ? obs_source_get_base_width(target) : 0, target ? obs_source_get_base_height(target) : 0);
+	obs_source_release(scene);
+	if (!lg->last_state || strcmp(lg->last_state, state.array) != 0) {
+		obs_source_t *parent = obs_filter_get_parent(lg->context);
+		obs_log(LOG_INFO, "'%s': %s", parent ? obs_source_get_name(parent) : "?", state.array);
+		bfree(lg->last_state);
+		lg->last_state = bstrdup(state.array);
+	}
+	dstr_free(&state);
 }
 
 static void lg_tick(void *data, float seconds)
@@ -250,6 +360,8 @@ static void lg_tick(void *data, float seconds)
 	lg->elapsed += seconds;
 	// Se busca en cada cuadro: la fuente puede cambiar de escena, de grupo o de nombre
 	find_target(lg);
+	tick_capture(lg);
+	log_state(lg);
 }
 
 // ------------------------------------------------------------------------------------- dibujo
@@ -270,36 +382,19 @@ static void lg_render(void *data, gs_effect_t *unused)
 	if (lg->capturing)
 		return;
 
+	lg->wanted = true;
+	if (lg->item_textured)
+		capture_background(lg);
 	obs_source_t *target = obs_filter_get_target(lg->context);
 	uint32_t w = obs_source_get_base_width(target);
 	uint32_t h = obs_source_get_base_height(target);
-	obs_source_t *scene = lg->found ? obs_weak_source_get_source(lg->scene_weak) : NULL;
-	uint32_t cw = scene ? obs_source_get_width(scene) : 0;
-	uint32_t ch = scene ? obs_source_get_height(scene) : 0;
-	if (!lg->effect || !scene || !w || !h || !cw || !ch) {
-		obs_source_release(scene);
+	uint32_t cw = lg->bg_w, ch = lg->bg_h;
+	if (!lg->effect || !lg->has_bg || !w || !h || !cw || !ch) {
 		obs_source_skip_video_filter(lg->context);
 		return;
 	}
 
-	// 1. Fondo: la escena completa sin esta fuente
-	lg->capturing = true;
-	gs_texrender_reset(lg->background);
-	if (gs_texrender_begin(lg->background, cw, ch)) {
-		struct vec4 clear;
-		vec4_zero(&clear);
-		gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
-		gs_ortho(0.0f, (float)cw, 0.0f, (float)ch, -100.0f, 100.0f);
-		gs_blend_state_push();
-		gs_reset_blend_state();
-		obs_source_video_render(scene);
-		gs_blend_state_pop();
-		gs_texrender_end(lg->background);
-	}
-	lg->capturing = false;
-	obs_source_release(scene);
-
-	// 2. Vidrio: la fuente da la forma, el fondo se lee donde cae cada píxel
+	// Vidrio: la fuente da la forma, el fondo (capturado en video_tick) se lee donde cae cada píxel
 	struct matrix4 m = lg->xform;
 	float det = m.x.x * m.y.y - m.x.y * m.y.x;
 	float scene_px = sqrtf(fabsf(det));
@@ -347,6 +442,8 @@ static void lg_render(void *data, gs_effect_t *unused)
 
 static bool add_scene_cb(void *param, obs_source_t *source)
 {
+	if (obs_source_is_group(source))
+		return true;
 	obs_property_list_add_string(param, obs_source_get_name(source), obs_source_get_name(source));
 	return true;
 }
