@@ -55,6 +55,12 @@ jobs:
             *) echo 'validTag=false' >> $GITHUB_OUTPUT ;;
           esac
 
+      - name: Checkout 🛒
+        uses: actions/checkout@v4
+        if: fromJSON(steps.check.outputs.validTag)
+        with:
+          fetch-depth: 0
+
       - name: Download Build Artifacts 📥
         uses: actions/download-artifact@v4
         if: fromJSON(steps.check.outputs.validTag)
@@ -100,6 +106,17 @@ jobs:
             echo "    ${file##*/}: $(sha256sum "${file}" | cut -d " " -f 1)" >> ${{ github.workspace }}/CHECKSUMS.txt
           done
 
+      - name: Release Notes 📝
+        if: fromJSON(steps.check.outputs.validTag)
+        run: |
+          : Release Notes 📝
+          tag="${GITHUB_REF_NAME}"
+          git fetch --force origin "refs/tags/${tag}:refs/tags/${tag}"
+          bash .github/scripts/release-notes.sh "${tag}" > NOTES.md
+          printf '\n' >> NOTES.md
+          cat CHECKSUMS.txt >> NOTES.md
+          cat NOTES.md
+
       - name: Create Release 🛫
         if: fromJSON(steps.check.outputs.validTag)
         id: create_release
@@ -109,7 +126,7 @@ jobs:
           prerelease: ${{ fromJSON(steps.check.outputs.prerelease) }}
           tag_name: ${{ steps.check.outputs.version }}
           name: ${{ needs.build-project.outputs.pluginName }} ${{ steps.check.outputs.version }}
-          body_path: ${{ github.workspace }}/CHECKSUMS.txt
+          body_path: ${{ github.workspace }}/NOTES.md
           files: |
             ${{ github.workspace }}/*.exe
             ${{ github.workspace }}/*.zip
@@ -117,3 +134,22 @@ jobs:
             ${{ github.workspace }}/*.deb
             ${{ github.workspace }}/*.ddeb
             ${{ github.workspace }}/*.tar.xz
+
+      - name: Publish When Complete 🚀
+        if: fromJSON(steps.check.outputs.validTag)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.create_release.outputs.id }}
+        run: |
+          : Publish When Complete 🚀
+          names=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq '.assets[].name')
+          missing=()
+          for ext in zip pkg deb; do
+            grep -q "\.${ext}\$" <<< "${names}" || missing+=("${ext}")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::warning::Falta ${missing[*]}: la release queda como borrador"
+            exit 0
+          fi
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -F draft=false > /dev/null
+          echo "Release publicada"
