@@ -51,6 +51,10 @@ Con la [plantilla oficial de plugins de OBS](https://github.com/obsproject/obs-p
 
 `tools/test_glass.py` prueba el filtro contra un OBS abierto (obs-websocket 5): arma su propia escena de prueba y comprueba que con el vidrio en neutro se vea el fondo exacto, también con la fuente movida, escalada, rotada y recortada.
 
+## macOS y Linux
+
+El plugin se compila en CI para macOS y Ubuntu con cada cambio. Además, su efecto de GPU (`data/effects/live-glass.effect`) se revisó sin abrir OBS con la misma traducción a GLSL que hace OBS en macOS y Linux, compilando el resultado con glslang (el compilador de referencia de OpenGL), y con el compilador de Direct3D: compila en los dos. Falta probarlo en una Mac o en Linux de verdad; si algo se ve distinto ahí, abre un issue.
+
 ## Transparencia y uso de IA
 
 Siguiendo las [directrices de recursos de OBS](https://obsproject.com/forum/resources/) y la [política de IA de OBS Studio](https://github.com/obsproject/obs-studio/blob/master/CONTRIBUTING.md#aimachine-learning-policy):
@@ -89,6 +93,10 @@ Distances are in scene pixels, so the glass looks the same when you scale the so
 ### Build
 
 With the [official OBS plugin template](https://github.com/obsproject/obs-plugintemplate): `cmake --preset windows-x64` and `cmake --build build_x64 --config RelWithDebInfo`. `tools/test_glass.py` tests the filter against a running OBS (obs-websocket 5).
+
+### macOS and Linux
+
+The plugin is built in CI for macOS and Ubuntu on every change. Its GPU effect (`data/effects/live-glass.effect`) was also checked without opening OBS, using the same GLSL translation OBS performs on macOS and Linux and compiling the result with glslang (the OpenGL reference compiler), as well as with the Direct3D compiler: it compiles on both. It still needs a try on a real Mac or Linux machine; if something looks different there, please open an issue.
 
 ### Development Transparency & AI Disclosure
 
