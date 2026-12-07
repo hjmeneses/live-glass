@@ -6,6 +6,8 @@ Filtro para **OBS Studio** que convierte una fuente en vidrio: la forma de la fu
 
 *[English below](#english)*
 
+![Título «Live Glass» con el filtro: refracta y difumina el fondo y el texto que tiene detrás](images/live-glass.png)
+
 ## Descarga e instalación
 
 Descarga el último [release](https://github.com/hjmeneses/live-glass/releases/latest) (compilado para OBS 33):
@@ -68,9 +70,11 @@ Siguiendo las [directrices de recursos de OBS](https://obsproject.com/forum/reso
 
 ## English
 
-A filter for **OBS Studio** that turns a source into glass: the source's shape (text, PNG with transparency, shapes…) refracts, blurs and tints the scene underneath it. It goes straight on the source, no extra scenes: move, scale, rotate or crop the source and the glass follows.
+A filter for **OBS Studio** that turns a source into glass: the shape of the source (text, PNG with transparency, shapes…) refracts, blurs and tints the scene underneath it. It goes straight on the source, with no separate scenes: if you move, scale, rotate or crop the source, the glass follows it.
 
-### Install
+![A "Live Glass" title with the filter: it refracts and blurs the background and the text behind it](images/live-glass.png)
+
+### Download and install
 
 Download the latest [release](https://github.com/hjmeneses/live-glass/releases/latest) (built for OBS 33):
 
@@ -78,29 +82,48 @@ Download the latest [release](https://github.com/hjmeneses/live-glass/releases/l
 - **Ubuntu:** `sudo apt install ./live-glass-<version>-x86_64-linux-gnu.deb`.
 - **macOS:** install the `.pkg` (built for macOS but untested).
 
-On the source: **Filters → + → Live Glass**.
+On the source: **Filters → + → Live Glass** (in Spanish, **Vidrio vivo**).
 
 ### How it works
 
-An OBS filter only sees its own source's pixels, so glass can't read what is under it. This filter draws the scene the source is in by itself, into a separate texture and without the source. From the source's position, scale, rotation and crop in that scene it knows which part of the background falls under each pixel, and applies the glass from [obs-liquid-glass](https://github.com/hjmeneses/obs-liquid-glass) (`liquid-glass-shape.shader`): refracting bezel, blur, color dispersion, tint and edge highlight.
+An OBS filter only sees the pixels of its own source, so glass cannot read what is underneath it. This filter solves that by drawing the scene the source is in by itself, into a separate texture and without the source (otherwise it would see itself). From the source's position, scale, rotation and crop in that scene it knows which part of the background falls under each pixel, and there it applies the glass from [obs-liquid-glass](https://github.com/hjmeneses/obs-liquid-glass) (`liquid-glass-shape.shader`): refracting bezel, blur, colour dispersion, tint and edge highlight.
 
-- **Scene to refract:** Automatic uses the program scene if the source is in it, otherwise the first scene that contains it. You can also pick one.
-- **What shows through:** the whole scene except the source itself, including layers above it.
-- **Cost:** the scene is drawn once more for each source with the filter.
-- **Groups:** the filter accounts for the group when the source is inside one and refracts the outer scene, not just the group. In a nested scene, the glass refracts that nested scene, not the outer one.
-- **Known limit:** if the source draws itself (color, squircle, browser, video) and its scene item also has crop, a scale filter or a blend mode other than Normal, the source may show up in its own background.
+- **Scene to refract:** on automatic it uses the scene on air if the source is in it; otherwise, the first scene that has it. You can also pick one.
+- **What shows through:** the whole scene except the source itself, including the layers above it.
+- **Cost:** it draws the scene once more for each source with the filter.
+- **Groups:** the filter accounts for the group when the source is inside one and refracts the scene outside, not just the group. If the source is in a nested scene, the glass refracts that nested scene, not the outer one.
+- **Known limit:** if the source draws itself (colour, squircle, browser, video) and its item also has a crop, a scale filter or a blend mode other than Normal, the source may show up in its own background.
 
-Distances are in scene pixels, so the glass looks the same when you scale the source.
+### Properties
+
+Distances are in scene pixels, so the glass looks the same even if you scale the source.
+
+| Property | What it does |
+|---|---|
+| Scene to refract | Automatic or a chosen scene |
+| Blur | Radius of the background blur |
+| Bezel width / Bezel profile | How wide the refracting edge is; 0 = soft profile, 1 = iOS-like convex |
+| Refraction | How much the background bends at the bezel (negative = magnifier) |
+| Interior magnification | Zoom of the inside toward the centre of the source |
+| Color dispersion | Splits red, green and blue at the bezel |
+| Saturation | Saturation of the background through the glass |
+| Tint color / Tint amount / Tint on the bezel | Tint of the glass; the last one fades it toward the edge |
+| Edge highlight / Light angle / Light rotation / Light on the opposite side | Reflection on the edge |
+| Frost grain | Frosted glass |
+| Liquid wave / Wave speed | Animated distortion |
+| Smooth bevel | No facets on curved shapes, at the cost of more reads |
 
 ### Build
 
-With the [official OBS plugin template](https://github.com/obsproject/obs-plugintemplate): `cmake --preset windows-x64` and `cmake --build build_x64 --config RelWithDebInfo`. `tools/test_glass.py` tests the filter against a running OBS (obs-websocket 5).
+With the official [OBS plugin template](https://github.com/obsproject/obs-plugintemplate): `cmake --preset windows-x64` and `cmake --build build_x64 --config RelWithDebInfo`. The code is in `src/` and the shader in `data/effects/live-glass.effect`.
+
+`tools/test_glass.py` tests the filter against a running OBS (obs-websocket 5): it builds its own test scene and checks that with the glass set to neutral the exact background shows, also with the source moved, scaled, rotated and cropped.
 
 ### macOS and Linux
 
-The plugin is built in CI for macOS and Ubuntu on every change. Its GPU effect (`data/effects/live-glass.effect`) was also checked without opening OBS, using the same GLSL translation OBS performs on macOS and Linux and compiling the result with glslang (the OpenGL reference compiler), as well as with the Direct3D compiler: it compiles on both. It was also tried in real OBS 33. The effect loads without errors on OpenGL and Direct3D on Windows, and on OpenGL with Mesa on Ubuntu 26.04 (WSL). On that Ubuntu the plugin was installed from the release `.deb`, OBS loaded it, and the screenshots show it refracting and blurring what is behind it. It still needs a try on a Mac; if something looks different there, please open an issue.
+The plugin is built in CI for macOS and Ubuntu on every change. Its GPU effect (`data/effects/live-glass.effect`) was also checked without opening OBS, using the same GLSL translation OBS performs on macOS and Linux and compiling the result with glslang (the OpenGL reference compiler), as well as with the Direct3D compiler: it compiles on both. It was also tried in real OBS 33. The effect loads without errors on OpenGL and Direct3D on Windows, and on OpenGL with Mesa on Ubuntu 26.04 (WSL). On that Ubuntu the plugin was installed from the release `.deb`, OBS loaded it, and in the captures it refracts and blurs what is behind it. It still needs a try on a Mac; if something looks different there, please open an issue.
 
-On Linux, the `.deb` installs to `/usr`, where the OBS from the Ubuntu PPA (`ppa:obsproject/obs-studio`) looks for plugins. The OBS `.deb` published on GitHub installs to `/usr/local` and doesn't look in `/usr`. With that OBS, link `/usr/lib/x86_64-linux-gnu/obs-plugins/live-glass.so` into `/usr/local/lib/x86_64-linux-gnu/obs-plugins/` and `/usr/share/obs/obs-plugins/live-glass` into `/usr/local/share/obs/obs-plugins/`.
+On Linux, the `.deb` installs to `/usr`, where the OBS from the Ubuntu PPA (`ppa:obsproject/obs-studio`) looks for plugins. The OBS `.deb` published on GitHub installs to `/usr/local` and does not look in `/usr`. With that OBS, link `/usr/lib/x86_64-linux-gnu/obs-plugins/live-glass.so` into `/usr/local/lib/x86_64-linux-gnu/obs-plugins/` and `/usr/share/obs/obs-plugins/live-glass` into `/usr/local/share/obs/obs-plugins/`.
 
 ### Development Transparency & AI Disclosure
 
