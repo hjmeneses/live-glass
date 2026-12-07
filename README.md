@@ -20,7 +20,7 @@ En la fuente: **Filtros → + → Vidrio vivo** (en inglés, **Live Glass**).
 
 ## Cómo funciona
 
-Un filtro de OBS solo ve los píxeles de su propia fuente, así que el vidrio no puede leer lo que hay debajo. Este filtro lo resuelve dibujando él mismo la escena donde está la fuente, en una textura aparte y sin la fuente (si no, se vería a sí misma). Con la posición, escala, rotación y recorte de la fuente en esa escena sabe qué parte del fondo cae bajo cada píxel, y ahí aplica el vidrio de [obs-liquid-glass](https://github.com/hjmeneses/obs-liquid-glass) (`liquid-glass-forma.shader`): bisel con refracción, desenfoque, dispersión de color, tinte y brillo de borde.
+Un filtro de OBS solo ve los píxeles de su propia fuente, así que el vidrio no puede leer lo que hay debajo. Este filtro lo resuelve dibujando él mismo la escena donde está la fuente, en una textura aparte y sin la fuente (si no, se vería a sí misma). Con la posición, escala, rotación y recorte de la fuente en esa escena sabe qué parte del fondo cae bajo cada píxel, y ahí aplica el vidrio de [Schnusky Liquid Glass](https://github.com/hjmeneses/schnusky-liquid-glass) (`liquid-glass-forma.shader`): bisel con refracción, desenfoque, dispersión de color, tinte y brillo de borde.
 
 - **Escena que refracta:** en automático usa la escena al aire si la fuente está en ella; si no, la primera escena que la tenga. También puedes elegirla.
 - **Qué se ve a través:** toda la escena menos la propia fuente, incluidas las capas que estén encima de ella.
@@ -86,7 +86,7 @@ On the source: **Filters → + → Live Glass** (in Spanish, **Vidrio vivo**).
 
 ### How it works
 
-An OBS filter only sees the pixels of its own source, so glass cannot read what is underneath it. This filter solves that by drawing the scene the source is in by itself, into a separate texture and without the source (otherwise it would see itself). From the source's position, scale, rotation and crop in that scene it knows which part of the background falls under each pixel, and there it applies the glass from [obs-liquid-glass](https://github.com/hjmeneses/obs-liquid-glass) (`liquid-glass-shape.shader`): refracting bezel, blur, colour dispersion, tint and edge highlight.
+An OBS filter only sees the pixels of its own source, so glass cannot read what is underneath it. This filter solves that by drawing the scene the source is in by itself, into a separate texture and without the source (otherwise it would see itself). From the source's position, scale, rotation and crop in that scene it knows which part of the background falls under each pixel, and there it applies the glass from [Schnusky Liquid Glass](https://github.com/hjmeneses/schnusky-liquid-glass) (`liquid-glass-shape.shader`): refracting bezel, blur, colour dispersion, tint and edge highlight.
 
 - **Scene to refract:** on automatic it uses the scene on air if the source is in it; otherwise, the first scene that has it. You can also pick one.
 - **What shows through:** the whole scene except the source itself, including the layers above it.
