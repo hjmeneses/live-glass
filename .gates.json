@@ -1,0 +1,12 @@
+{
+  "forbid": [
+    {
+      "why": "OBS guarda en caché el .effect toda la sesión: leer el archivo y usar gs_effect_create",
+      "pattern": "gs_effect_create_from_file\\s*\\(",
+      "paths": [
+        "src"
+      ],
+      "why_en": "OBS caches the .effect for the whole session: read the file and use gs_effect_create"
+    }
+  ]
+}
