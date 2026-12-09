@@ -477,7 +477,7 @@ static obs_properties_t *lg_properties(void *data)
 	slider(props, S_LIGHT_ANGLE, "LightAngle", 0.0, 360.0, 1.0);
 	slider(props, S_LIGHT_SPEED, "LightSpeed", -180.0, 180.0, 1.0);
 	slider(props, S_BACK_LIGHT, "BackLight", 0.0, 1.0, 0.01);
-	slider(props, S_BEZEL_PROFILE, "BezelProfile", 0.0, 1.0, 0.01);
+	slider(props, S_BEZEL_PROFILE, "BezelProfile", 0.0, 2.0, 0.01);
 	slider(props, S_FROST, "Frost", 0.0, 1.0, 0.01);
 	slider(props, S_WAVE, "Wave", 0.0, 30.0, 0.5);
 	slider(props, S_WAVE_SPEED, "WaveSpeed", 0.0, 10.0, 0.1);

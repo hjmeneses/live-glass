@@ -216,7 +216,18 @@ float4 PSGlass(VertData v_in) : TARGET
 		edge = saturate((1.0 - b.z) * 2.0);
 	}
 	float lens_circ = 1.0 - sqrt(saturate(1.0 - edge * edge));
-	float lens = lerp(edge * edge, lens_circ, bezel_profile);
+	// Perfil squircle con Snell (2): el canto es h(t) = (1 - (1 - t)^4)^(1/4) y la luz entra con
+	// índice 1.5. La pendiente da el ángulo de entrada; el desvío es tan(entrada - salida), normalizado
+	// por su máximo en la orilla, sqrt(5)/2. Comparado con el circular, jala menos a media pendiente y
+	// más en los últimos píxeles. Entre 1 y 2 se mezclan los dos.
+	// Técnica: kube.io, "Liquid Glass in the Browser", https://kube.io/blog/liquid-glass-css-svg
+	float e4 = edge * edge * edge * edge;
+	float slope = 2.5 * edge * edge * edge / pow(max(1.0 - e4, 0.000001), 0.75);
+	float th_in = atan(slope);
+	float th_out = asin(saturate(slope / sqrt(1.0 + slope * slope)) / 1.5);
+	float lens_snell = tan(th_in - th_out) / 1.118034;
+	float lens = (bezel_profile <= 1.0) ? lerp(edge * edge, lens_circ, bezel_profile)
+					    : lerp(lens_circ, lens_snell, saturate(bezel_profile - 1.0));
 
 	// Ondulación líquida: anclada a la fuente, así se mueve con ella
 	float2 wave_offset = float2(0.0, 0.0);

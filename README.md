@@ -36,7 +36,7 @@ Las distancias van en píxeles de la escena, así el vidrio se ve igual aunque e
 |---|---|
 | Escena que refracta | Automática o una escena elegida |
 | Desenfoque | Radio del desenfoque del fondo |
-| Ancho del bisel / Perfil del bisel | Qué tan ancha es la orilla que refracta; 0 = perfil suave, 1 = convexo tipo iOS |
+| Ancho del bisel / Perfil del bisel | Qué tan ancha es la orilla que refracta; 0 = perfil suave, 1 = convexo tipo iOS, 2 = canto squircle con ley de Snell (técnica de [kube.io](https://kube.io/blog/liquid-glass-css-svg)) |
 | Refracción | Cuánto se desvía el fondo en el bisel (negativo = lupa) |
 | Magnificación del interior | Zoom del interior hacia el centro de la fuente |
 | Dispersión de color | Separa rojo, verde y azul en el bisel |
@@ -102,7 +102,7 @@ Distances are in scene pixels, so the glass looks the same even if you scale the
 |---|---|
 | Scene to refract | Automatic or a chosen scene |
 | Blur | Radius of the background blur |
-| Bezel width / Bezel profile | How wide the refracting edge is; 0 = soft profile, 1 = iOS-like convex |
+| Bezel width / Bezel profile | How wide the refracting edge is; 0 = soft profile, 1 = iOS-like convex, 2 = squircle edge with Snell's law (technique from [kube.io](https://kube.io/blog/liquid-glass-css-svg)) |
 | Refraction | How much the background bends at the bezel (negative = magnifier) |
 | Interior magnification | Zoom of the inside toward the centre of the source |
 | Color dispersion | Splits red, green and blue at the bezel |
