@@ -52,6 +52,9 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define S_WAVE "liquid_wave"
 #define S_WAVE_SPEED "liquid_speed"
 #define S_SMOOTH_BEVEL "smooth_bevel"
+#define S_RIM_LINE "rim_line"
+#define S_SHADOW "shadow_opacity"
+#define S_SHADOW_SIZE "shadow_size"
 
 struct live_glass {
 	obs_source_t *context;
@@ -80,6 +83,8 @@ struct live_glass {
 	float tint_amount, tint_edge, highlight, light_angle, light_speed, back_light;
 	float bezel_profile, frost, wave, wave_speed;
 	bool smooth_bevel;
+	float rim_line, shadow, shadow_size;
+	uint32_t margin; // px de la fuente que se agregan alrededor para la sombra
 };
 
 static const char *lg_get_name(void *unused)
@@ -228,6 +233,29 @@ static void lg_update(void *data, obs_data_t *settings)
 	lg->wave = (float)obs_data_get_double(settings, S_WAVE);
 	lg->wave_speed = (float)obs_data_get_double(settings, S_WAVE_SPEED);
 	lg->smooth_bevel = obs_data_get_bool(settings, S_SMOOTH_BEVEL);
+	lg->rim_line = (float)obs_data_get_double(settings, S_RIM_LINE);
+	lg->shadow = (float)obs_data_get_double(settings, S_SHADOW);
+	lg->shadow_size = (float)obs_data_get_double(settings, S_SHADOW_SIZE);
+	// La sombra cae fuera de la forma: la salida crece este margen por lado (bajada + difuminado).
+	// Va en px de la fuente y no depende de la escala del elemento, para no cambiar de tamaño cada
+	// vez que la escala cambia.
+	lg->margin = lg->shadow > 0.001f ? (uint32_t)ceilf(lg->shadow_size * 1.3f) + 2 : 0;
+}
+
+static uint32_t lg_get_width(void *data)
+{
+	struct live_glass *lg = data;
+	obs_source_t *target = obs_filter_get_target(lg->context);
+	uint32_t w = target ? obs_source_get_base_width(target) : 0;
+	return w ? w + 2 * lg->margin : 0;
+}
+
+static uint32_t lg_get_height(void *data)
+{
+	struct live_glass *lg = data;
+	obs_source_t *target = obs_filter_get_target(lg->context);
+	uint32_t h = target ? obs_source_get_base_height(target) : 0;
+	return h ? h + 2 * lg->margin : 0;
 }
 
 static void *lg_create(obs_data_t *settings, obs_source_t *source)
@@ -409,6 +437,13 @@ static void lg_render(void *data, gs_effect_t *unused)
 	struct vec2 v;
 	vec2_set(&v, (float)w, (float)h);
 	gs_effect_set_vec2(gs_effect_get_param_by_name(e, "size"), &v);
+	const uint32_t mg = lg->margin;
+	vec2_set(&v, (float)(w + 2 * mg), (float)(h + 2 * mg));
+	gs_effect_set_vec2(gs_effect_get_param_by_name(e, "out_size"), &v);
+	set_float(e, "margin", (float)mg);
+	set_float(e, "rim_line", lg->rim_line);
+	set_float(e, "shadow_opacity", lg->shadow);
+	set_float(e, "shadow_size", lg->shadow_size);
 	vec2_set(&v, (float)cw, (float)ch);
 	gs_effect_set_vec2(gs_effect_get_param_by_name(e, "scene_size"), &v);
 	set_float(e, "px_scale", px_scale);
@@ -434,7 +469,7 @@ static void lg_render(void *data, gs_effect_t *unused)
 
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
-	obs_source_process_filter_end(lg->context, e, w, h);
+	obs_source_process_filter_end(lg->context, e, w + 2 * mg, h + 2 * mg);
 	gs_blend_state_pop();
 }
 
@@ -477,11 +512,15 @@ static obs_properties_t *lg_properties(void *data)
 	slider(props, S_LIGHT_ANGLE, "LightAngle", 0.0, 360.0, 1.0);
 	slider(props, S_LIGHT_SPEED, "LightSpeed", -180.0, 180.0, 1.0);
 	slider(props, S_BACK_LIGHT, "BackLight", 0.0, 1.0, 0.01);
+	slider(props, S_RIM_LINE, "RimLine", 0.0, 1.0, 0.01);
 	slider(props, S_BEZEL_PROFILE, "BezelProfile", 0.0, 2.0, 0.01);
 	slider(props, S_FROST, "Frost", 0.0, 1.0, 0.01);
 	slider(props, S_WAVE, "Wave", 0.0, 30.0, 0.5);
 	slider(props, S_WAVE_SPEED, "WaveSpeed", 0.0, 10.0, 0.1);
 	obs_properties_add_bool(props, S_SMOOTH_BEVEL, obs_module_text("SmoothBevel"));
+	slider(props, S_SHADOW, "Shadow", 0.0, 1.0, 0.01);
+	slider(props, S_SHADOW_SIZE, "ShadowSize", 1.0, 120.0, 0.5);
+	obs_property_set_long_description(obs_properties_get(props, S_SHADOW), obs_module_text("Shadow.Help"));
 	return props;
 }
 
@@ -506,6 +545,9 @@ static void lg_defaults(obs_data_t *settings)
 	obs_data_set_default_double(settings, S_WAVE, 0.0);
 	obs_data_set_default_double(settings, S_WAVE_SPEED, 1.5);
 	obs_data_set_default_bool(settings, S_SMOOTH_BEVEL, true);
+	obs_data_set_default_double(settings, S_RIM_LINE, 0.0);
+	obs_data_set_default_double(settings, S_SHADOW, 0.0);
+	obs_data_set_default_double(settings, S_SHADOW_SIZE, 24.0);
 }
 
 struct obs_source_info live_glass_filter = {
@@ -520,4 +562,6 @@ struct obs_source_info live_glass_filter = {
 	.get_properties = lg_properties,
 	.video_tick = lg_tick,
 	.video_render = lg_render,
+	.get_width = lg_get_width,
+	.get_height = lg_get_height,
 };

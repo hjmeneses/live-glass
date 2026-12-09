@@ -43,9 +43,11 @@ Las distancias van en píxeles de la escena, así el vidrio se ve igual aunque e
 | Saturación | Saturación del fondo a través del vidrio |
 | Color del tinte / Cantidad de tinte / Tinte en el bisel | Tinte del vidrio; el último lo desvanece hacia la orilla |
 | Brillo de borde / Ángulo de la luz / Giro de la luz / Luz del lado opuesto | Reflejo en la orilla |
+| Filo de luz | Línea nítida en el canto con un brillo suave hacia dentro, como el vidrio de macOS 26; más fuerte en los cantos de frente a la luz y en el opuesto. Se ve mejor con **Bisel suave** |
 | Grano de escarcha | Vidrio esmerilado |
 | Ondulación líquida / Velocidad | Deformación animada |
 | Bisel suave | Sin facetas en formas curvas, a cambio de más lecturas |
+| Sombra / Tamaño de la sombra | Sombra suave debajo del vidrio. Para dibujarla la fuente crece 1.3 × el tamaño por cada lado: alineada al centro no se mueve; arriba a la izquierda se corre ese margen |
 
 ## Compilar
 
@@ -109,9 +111,11 @@ Distances are in scene pixels, so the glass looks the same even if you scale the
 | Saturation | Saturation of the background through the glass |
 | Tint color / Tint amount / Tint on the bezel | Tint of the glass; the last one fades it toward the edge |
 | Edge highlight / Light angle / Light rotation / Light on the opposite side | Reflection on the edge |
+| Light rim | Sharp line on the edge with a soft glow inward, like macOS 26 glass; stronger on the edges facing the light and on the opposite one. Looks best with **Smooth bevel** |
 | Frost grain | Frosted glass |
 | Liquid wave / Wave speed | Animated distortion |
 | Smooth bevel | No facets on curved shapes, at the cost of more reads |
+| Shadow / Shadow size | Soft shadow under the glass. To draw it the source grows 1.3 × the size on each side: centered it stays put; aligned top-left it moves by that margin |
 
 ### Build
 

@@ -10,6 +10,8 @@ uniform texture2d bg;
 
 uniform float4x4 local_to_scene;   // píxel de la fuente -> píxel de la escena
 uniform float2 size;               // tamaño de la fuente (px)
+uniform float2 out_size;           // tamaño de la salida: la fuente más el margen de la sombra
+uniform float margin;              // margen por lado (px de la fuente); 0 sin sombra
 uniform float2 scene_size;         // tamaño de la escena (px)
 uniform float px_scale;            // px de la fuente por px de la escena
 uniform float elapsed_time;
@@ -32,6 +34,9 @@ uniform float frost_amount;
 uniform float liquid_wave;
 uniform float liquid_speed;
 uniform bool smooth_bevel;
+uniform float rim_line;
+uniform float shadow_opacity;
+uniform float shadow_size;
 
 sampler_state def_sampler {
 	Filter   = Linear;
@@ -60,15 +65,40 @@ float hash12(float2 p)
 	return frac((p3.x + p3.y) * p3.z);
 }
 
-// Cobertura de la forma: 0 = sin vidrio, 1 = vidrio
+// Cobertura de la forma: 0 = sin vidrio, 1 = vidrio. Fuera de la fuente (en el margen de la
+// sombra) no hay forma: el muestreador repetiría la orilla.
+float inside(float2 uv)
+{
+	return (uv.x >= 0.0 && uv.y >= 0.0 && uv.x <= 1.0 && uv.y <= 1.0) ? 1.0 : 0.0;
+}
+
 float shapeAt(float2 uv)
 {
-	return image.Sample(def_sampler, uv).a;
+	return image.Sample(def_sampler, uv).a * inside(uv);
 }
 
 float shapeAtLod(float2 uv)
 {
-	return image.SampleLevel(def_sampler, uv, 0.0).a;
+	return image.SampleLevel(def_sampler, uv, 0.0).a * inside(uv);
+}
+
+// Sombra: la forma bajada un cuarto de su tamaño y difuminada con 24 muestras en espiral
+float shadowAt(float2 uv, float2 texel, float s_px)
+{
+	float2 c = uv - float2(0.0, 0.25 * s_px) * texel;
+	float acc = shapeAtLod(c);
+	float w_sum = 1.0;
+	float fi = 0.0;
+	for (int i = 0; i < 24; i++) {
+		float a = fi * 2.39996323;
+		float t = sqrt((fi + 0.5) / 24.0);
+		float w = exp(-2.0 * t * t);
+		acc += shapeAtLod(c + float2(cos(a), sin(a)) * (t * s_px) * texel) * w;
+		w_sum += w;
+		fi += 1.0;
+	}
+	float k = acc / w_sum;
+	return k * k * (3.0 - 2.0 * k);
 }
 
 // La escena bajo un punto de la fuente (en píxeles de la fuente)
@@ -195,20 +225,27 @@ float3 sceneBlur(float2 p, float radius_px, float rot_offset, float t_offset)
 
 float4 PSGlass(VertData v_in) : TARGET
 {
-	float2 uv = v_in.uv;
+	// pos: px de la salida (lo que local_to_scene entiende); uv: coordenadas de la forma
+	float2 pos = v_in.uv * out_size;
+	float2 uv = (pos - margin) / size;
 	float2 texel = 1.0 / size;
-	float2 pos = uv * size;
 	float cover = shapeAt(uv);
+
+	float shadow = 0.0;
+	if (shadow_opacity > 0.001 && cover < 0.999)
+		shadow = shadow_opacity * shadowAt(uv, texel, max(shadow_size * px_scale, 1.0));
 	if (cover <= 0.001)
-		return float4(0.0, 0.0, 0.0, 0.0);
+		return float4(0.0, 0.0, 0.0, shadow); // negro premultiplicado
 
 	// Normal y "edge" (1 en la orilla, 0 en la zona plana)
 	float R = max(bezel * px_scale, 1.0);
 	float2 n;
 	float edge;
+	float dist_px = R;
 	if (smooth_bevel) {
 		float3 b = bevelRays(uv, R, texel);
 		n = b.xy;
+		dist_px = b.z;
 		edge = 1.0 - saturate(b.z / R);
 	} else {
 		float3 b = bevelAt(uv, R, texel);
@@ -245,7 +282,7 @@ float4 PSGlass(VertData v_in) : TARGET
 	float2 disp = n * (refraction * px_scale * lens) + wave_offset;
 
 	// Magnificación hacia el centro de la fuente
-	float2 p_in = pos - (pos - size * 0.5) * (1.0 - 1.0 / max(magnification, 0.01));
+	float2 p_in = pos - (pos - (size * 0.5 + margin)) * (1.0 - 1.0 / max(magnification, 0.01));
 
 	float noise = hash12(pos);
 	float rot = (frost_amount > 0.001) ? (noise * 6.2831853 * saturate(frost_amount * 2.0)) : 0.0;
@@ -279,8 +316,22 @@ float4 PSGlass(VertData v_in) : TARGET
 	float edge_glint = smoothstep(0.85, 1.0, edge);
 	col += highlight * (rim * 0.45 + edge_glint * 0.2 * (back_light + facing));
 
+	// Filo de luz: una línea nítida en la orilla y un brillo suave que entra unos píxeles, como el
+	// canto del vidrio de macOS 26. Más fuerte en los cantos de frente a la luz y en el opuesto
+	// (el reflejo interno), casi nada en los costados.
+	if (rim_line > 0.001) {
+		float d = smooth_bevel ? dist_px / px_scale : (1.0 - edge) * bezel; // px de la escena
+		float band = clamp(0.08 * min(size.x, size.y) / px_scale, 2.0, 6.0);
+		float soft = saturate(1.0 - d / band);
+		float rim_k = 0.8 * exp(-d / 0.55) + 0.16 * soft * soft * soft;
+		float a = dot(n, L);
+		float side = 0.04 + 0.85 * max(a, 0.0) * max(a, 0.0) + max(-a, 0.0) * max(-a, 0.0);
+		col += rim_line * 0.85 * rim_k * side;
+	}
+
 	col = saturate(col);
-	return float4(col * cover, cover);   // premultiplicado
+	// Vidrio (premultiplicado) sobre la sombra
+	return float4(col * cover, cover) + float4(0.0, 0.0, 0.0, shadow) * (1.0 - cover);
 }
 
 technique Draw
