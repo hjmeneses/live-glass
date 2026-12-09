@@ -16,7 +16,7 @@ Cómo se prueba **Live Glass** antes de publicar una versión. Las herramientas 
 ### 2. Antes de subir: gates
 El hook `pre-push` corre `plugin-gates.ps1`; si algo falla, el push no sale (`git push --no-verify` para saltarlo).
 - **CI y empaquetado:** el Ubuntu del build coincide con el que se empaqueta, `macos-26`, `AUTOMOC_COMPILER_PREDEFINES OFF` si usa Qt, scripts 100755 y `run-*` como symlinks, correo en `buildspec.json`, tags y versión, imágenes del README en git.
-- **Shaders:** compilan en D3D y OpenGL, sin casts estilo C, nombres reservados ni `Sample()` en bucles.
+- **Shaders:** compilan en D3D y OpenGL, sin casts estilo C, nombres reservados ni `Sample()` en bucles de vueltas por píxel (lo rechaza el compilador de D3D; el gate dice si usar `SampleLevel` o `SampleGrad`).
 - **Reglas de este repo** (`.gates.json`): ver abajo.
 
 ### 3. CI
@@ -58,7 +58,7 @@ How **Live Glass** is tested before a release. The tools and the details of each
 ### 2. Before pushing: gates
 The `pre-push` hook runs `plugin-gates.ps1`; if anything fails, the push is blocked (`git push --no-verify` to skip).
 - **CI and packaging:** the build's Ubuntu matches the packaged one, `macos-26`, `AUTOMOC_COMPILER_PREDEFINES OFF` with Qt, scripts 100755 and `run-*` as symlinks, an email in `buildspec.json`, tags and version, README images tracked.
-- **Shaders:** compile for D3D and OpenGL, with no C-style casts, reserved names or `Sample()` in loops.
+- **Shaders:** compile for D3D and OpenGL, with no C-style casts, reserved names or `Sample()` in loops whose iteration count varies per pixel (the D3D compiler rejects it; the gate says whether to use `SampleLevel` or `SampleGrad`).
 - **This repo's rules** (`.gates.json`): see below.
 
 ### 3. CI
