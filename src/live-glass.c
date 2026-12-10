@@ -443,6 +443,27 @@ static void set_float(gs_effect_t *e, const char *name, float v)
 		gs_effect_set_float(p, v);
 }
 
+// ¿Nos dibuja nuestro elemento de escena? OBS marca la fuente con coordenadas centradas mientras
+// la pasa a la textura del elemento; dibujada sola (programa, proyector, ventana de filtros) no.
+static bool drawn_by_item(struct live_glass *lg)
+{
+	obs_source_t *parent = obs_filter_get_parent(lg->context);
+	return parent && obs_source_get_texcoords_centered(parent);
+}
+
+static bool scene_showing(struct live_glass *lg)
+{
+	obs_source_t *scene = lg->found ? obs_weak_source_get_source(lg->scene_weak) : NULL;
+	bool showing = scene && obs_source_showing(scene);
+	obs_source_release(scene);
+	return showing;
+}
+
+// Con textura de elemento (escena anidada…), capturar el fondo dibuja la escena padre y con ella
+// la textura de nuestro elemento, que OBS da por lista el resto del cuadro. Si la fuente se dibuja
+// sola antes (la escena hija en el programa, un proyector, la ventana de filtros), esa textura se
+// queda con la fuente sin filtros y en la escena padre el vidrio no sale. Por eso, dibujada sola y
+// con la escena padre a la vista, no se captura: se usa el último fondo.
 static void lg_render(void *data, gs_effect_t *unused)
 {
 	UNUSED_PARAMETER(unused);
@@ -453,7 +474,7 @@ static void lg_render(void *data, gs_effect_t *unused)
 		return;
 
 	lg->wanted = true;
-	if (lg->item_textured)
+	if (lg->item_textured && (drawn_by_item(lg) || !scene_showing(lg)))
 		capture_background(lg);
 	obs_source_t *target = obs_filter_get_target(lg->context);
 	uint32_t w = obs_source_get_base_width(target);
