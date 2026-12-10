@@ -7,6 +7,8 @@
 uniform float4x4 ViewProj;
 uniform texture2d image;
 uniform texture2d bg;
+uniform texture2d bg_small;          // fondo reducido a 1/64 (Adaptar al fondo)
+uniform float2 down_texel;           // técnica Down: 1 / tamaño de la textura de entrada
 
 uniform float4x4 local_to_scene;   // píxel de la fuente -> píxel de la escena
 uniform float2 size;               // tamaño de la fuente (px)
@@ -37,6 +39,8 @@ uniform bool smooth_bevel;
 uniform float rim_line;
 uniform float shadow_opacity;
 uniform float shadow_size;
+uniform float adapt_bg;
+uniform float content_over;
 
 sampler_state def_sampler {
 	Filter   = Linear;
@@ -305,6 +309,18 @@ float4 PSGlass(VertData v_in) : TARGET
 	col = lerp(float3(lum, lum, lum), col, saturation_amount);
 	float tint_k = tint_amount * tint_color.a * (1.0 - tint_edge * edge);
 	col = lerp(col, tint_color.rgb, tint_k);
+
+	// Adaptar al fondo: el brillo de la escena alrededor (el fondo reducido a 1/64, con filtro lineal)
+	// decide si el vidrio se oscurece (fondo claro) o se aclara (fondo oscuro), para que lo que va
+	// encima se lea. Es local: una pieza sobre zonas claras y oscuras se adapta por partes.
+	if (adapt_bg > 0.001) {
+		float2 s = mul(local_to_scene, float4(p_in, 0.0, 1.0)).xy;
+		float3 around = bg_small.SampleLevel(def_sampler, s / scene_size, 0.0).rgb;
+		float lb = dot(around, float3(0.2126, 0.7152, 0.0722));
+		float darken = smoothstep(0.45, 0.9, lb);
+		float lighten = 1.0 - smoothstep(0.08, 0.4, lb);
+		col = col * (1.0 - adapt_bg * 0.3 * darken) + adapt_bg * 0.12 * lighten;
+	}
 	if (frost_amount > 0.001)
 		col += (noise - 0.5) * frost_amount * 0.12;
 
@@ -329,9 +345,39 @@ float4 PSGlass(VertData v_in) : TARGET
 		col += rim_line * 0.85 * rim_k * side;
 	}
 
+	// Contenido encima: los colores de la propia fuente en modo trama (screen). El negro no aporta
+	// nada y lo claro queda encima: con el cuerpo negro del notch, la isla es vidrio con su contenido.
+	if (content_over > 0.001) {
+		float4 src = image.Sample(def_sampler, uv);
+		float3 src_rgb = src.rgb / max(src.a, 0.0001);
+		col = lerp(col, 1.0 - (1.0 - saturate(col)) * (1.0 - saturate(src_rgb)), content_over);
+	}
+
 	col = saturate(col);
 	// Vidrio (premultiplicado) sobre la sombra
 	return float4(col * cover, cover) + float4(0.0, 0.0, 0.0, shadow) * (1.0 - cover);
+}
+
+// Reducción del fondo: 16 lecturas lineales (cada una promedia 2 x 2) = promedio exacto de 8 x 8
+float4 PSDown(VertData v_in) : TARGET
+{
+	float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+	for (int j = 0; j < 4; j++) {
+		for (int i = 0; i < 4; i++) {
+			float2 o = float2(-3.0 + 2.0 * float(i), -3.0 + 2.0 * float(j)) * down_texel;
+			acc += image.SampleLevel(def_sampler, v_in.uv + o, 0.0);
+		}
+	}
+	return acc / 16.0;
+}
+
+technique Down
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSDown(v_in);
+	}
 }
 
 technique Draw
