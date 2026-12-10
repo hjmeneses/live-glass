@@ -52,11 +52,18 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define S_WAVE "liquid_wave"
 #define S_WAVE_SPEED "liquid_speed"
 #define S_SMOOTH_BEVEL "smooth_bevel"
+#define S_RIM_LINE "rim_line"
+#define S_SHADOW "shadow_opacity"
+#define S_SHADOW_SIZE "shadow_size"
+#define S_ADAPT "adapt_bg"
+#define S_CONTENT "content_over"
 
 struct live_glass {
 	obs_source_t *context;
 	gs_effect_t *effect;
 	gs_texrender_t *background;
+	gs_texrender_t *small[2]; // fondo reducido 1/8 y 1/64 para Adaptar al fondo
+	gs_texrender_t *item_tex; // un elemento con textura (recorte, fusión, escena anidada) en la captura
 	bool capturing;
 
 	// Dónde está la fuente. Se busca en video_tick y solo se guarda lo necesario para dibujar:
@@ -69,10 +76,9 @@ struct live_glass {
 	obs_weak_source_t *scene_weak;
 	struct matrix4 xform; // píxel de la fuente (sin recorte) -> píxel de la escena
 	bool found;
-	bool item_textured; // el elemento (o su grupo) se dibuja con textura propia de OBS
-	bool wanted;        // alguien dibujó la fuente desde la última captura
-	bool has_bg;        // la última captura del fondo salió bien
-	char *last_state;   // último estado anotado en el log
+	bool wanted;      // alguien dibujó la fuente desde la última captura
+	bool has_bg;      // la última captura del fondo salió bien
+	char *last_state; // último estado anotado en el log
 	uint32_t bg_w, bg_h;
 	float elapsed;
 	float blur_radius, bezel, refraction, magnification, dispersion, saturation;
@@ -80,6 +86,8 @@ struct live_glass {
 	float tint_amount, tint_edge, highlight, light_angle, light_speed, back_light;
 	float bezel_profile, frost, wave, wave_speed;
 	bool smooth_bevel;
+	float rim_line, shadow, shadow_size, adapt, content;
+	uint32_t margin; // px de la fuente que se agregan alrededor para la sombra
 };
 
 static const char *lg_get_name(void *unused)
@@ -136,8 +144,6 @@ static bool find_in_scene(struct live_glass *lg, obs_source_t *scene_source, con
 	if (!item)
 		return false;
 	item_matrix(scene, item, &lg->xform);
-	obs_sceneitem_t *group = obs_sceneitem_get_group(scene, item);
-	lg->item_textured = item_uses_texture(item) || (group && item_uses_texture(group));
 	obs_weak_source_release(lg->scene_weak);
 	lg->scene_weak = obs_source_get_weak_source(scene_source);
 	lg->found = true;
@@ -228,6 +234,31 @@ static void lg_update(void *data, obs_data_t *settings)
 	lg->wave = (float)obs_data_get_double(settings, S_WAVE);
 	lg->wave_speed = (float)obs_data_get_double(settings, S_WAVE_SPEED);
 	lg->smooth_bevel = obs_data_get_bool(settings, S_SMOOTH_BEVEL);
+	lg->rim_line = (float)obs_data_get_double(settings, S_RIM_LINE);
+	lg->shadow = (float)obs_data_get_double(settings, S_SHADOW);
+	lg->shadow_size = (float)obs_data_get_double(settings, S_SHADOW_SIZE);
+	lg->adapt = (float)obs_data_get_double(settings, S_ADAPT);
+	lg->content = (float)obs_data_get_double(settings, S_CONTENT);
+	// La sombra cae fuera de la forma: la salida crece este margen por lado (bajada + difuminado).
+	// Va en px de la fuente y no depende de la escala del elemento, para no cambiar de tamaño cada
+	// vez que la escala cambia.
+	lg->margin = lg->shadow > 0.001f ? (uint32_t)ceilf(lg->shadow_size * 1.3f) + 2 : 0;
+}
+
+static uint32_t lg_get_width(void *data)
+{
+	struct live_glass *lg = data;
+	obs_source_t *target = obs_filter_get_target(lg->context);
+	uint32_t w = target ? obs_source_get_base_width(target) : 0;
+	return w ? w + 2 * lg->margin : 0;
+}
+
+static uint32_t lg_get_height(void *data)
+{
+	struct live_glass *lg = data;
+	obs_source_t *target = obs_filter_get_target(lg->context);
+	uint32_t h = target ? obs_source_get_base_height(target) : 0;
+	return h ? h + 2 * lg->margin : 0;
 }
 
 static void *lg_create(obs_data_t *settings, obs_source_t *source)
@@ -248,6 +279,9 @@ static void *lg_create(obs_data_t *settings, obs_source_t *source)
 	bfree(errors);
 	bfree(text);
 	lg->background = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	lg->small[0] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	lg->small[1] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	lg->item_tex = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	obs_leave_graphics();
 	if (!lg->effect)
 		obs_log(LOG_ERROR, "could not load %s", path);
@@ -264,24 +298,134 @@ static void lg_destroy(void *data)
 	obs_enter_graphics();
 	gs_effect_destroy(lg->effect);
 	gs_texrender_destroy(lg->background);
+	gs_texrender_destroy(lg->small[0]);
+	gs_texrender_destroy(lg->small[1]);
+	gs_texrender_destroy(lg->item_tex);
 	obs_leave_graphics();
 	bfree(lg->scene_name);
 	bfree(lg->last_state);
 	bfree(lg);
 }
 
-// Dibuja el fondo (la escena sin esta fuente) en lg->background.
+// Reduce el fondo a 1/8 y luego a 1/64 con promedios exactos de bloques de 8 x 8 (técnica Down del
+// efecto): Adaptar al fondo lee esa imagen diminuta con filtro lineal y el brillo sale liso, sin
+// las copias del fondo que deja promediar unas cuantas muestras por píxel.
+static void downsample_background(struct live_glass *lg)
+{
+	gs_texture_t *src = gs_texrender_get_texture(lg->background);
+	uint32_t sw = lg->bg_w, sh = lg->bg_h;
+	for (int i = 0; i < 2 && src; i++) {
+		uint32_t dw = sw / 8 ? sw / 8 : 1, dh = sh / 8 ? sh / 8 : 1;
+		gs_texrender_reset(lg->small[i]);
+		if (!gs_texrender_begin(lg->small[i], dw, dh))
+			return;
+		gs_ortho(0.0f, (float)dw, 0.0f, (float)dh, -100.0f, 100.0f);
+		gs_effect_set_texture(gs_effect_get_param_by_name(lg->effect, "image"), src);
+		struct vec2 t;
+		vec2_set(&t, 1.0f / (float)sw, 1.0f / (float)sh);
+		gs_effect_set_vec2(gs_effect_get_param_by_name(lg->effect, "down_texel"), &t);
+		while (gs_effect_loop(lg->effect, "Down"))
+			gs_draw_sprite(src, 0, dw, dh);
+		gs_texrender_end(lg->small[i]);
+		src = gs_texrender_get_texture(lg->small[i]);
+		sw = dw;
+		sh = dh;
+	}
+}
+
+// Parámetros de mezcla de cada modo de fusión de OBS (los de obs_blend_mode_params en obs-scene.c)
+static const struct {
+	enum gs_blend_type src_c, src_a, dst_c, dst_a;
+	enum gs_blend_op_type op;
+} blend_params[] = {
+	{GS_BLEND_ONE, GS_BLEND_ONE, GS_BLEND_INVSRCALPHA, GS_BLEND_INVSRCALPHA, GS_BLEND_OP_ADD}, // normal
+	{GS_BLEND_ONE, GS_BLEND_ONE, GS_BLEND_ONE, GS_BLEND_ONE, GS_BLEND_OP_ADD},                 // aditivo
+	{GS_BLEND_ONE, GS_BLEND_ONE, GS_BLEND_ONE, GS_BLEND_ONE, GS_BLEND_OP_REVERSE_SUBTRACT},    // resta
+	{GS_BLEND_ONE, GS_BLEND_ONE, GS_BLEND_INVSRCCOLOR, GS_BLEND_INVSRCALPHA, GS_BLEND_OP_ADD}, // trama
+	{GS_BLEND_DSTCOLOR, GS_BLEND_DSTALPHA, GS_BLEND_INVSRCALPHA, GS_BLEND_INVSRCALPHA,
+	 GS_BLEND_OP_ADD},                                                         // multiplicar
+	{GS_BLEND_ONE, GS_BLEND_ONE, GS_BLEND_ONE, GS_BLEND_ONE, GS_BLEND_OP_MAX}, // aclarar
+	{GS_BLEND_ONE, GS_BLEND_ONE, GS_BLEND_ONE, GS_BLEND_ONE, GS_BLEND_OP_MIN}, // oscurecer
+};
+
+// Un elemento que OBS dibuja con textura propia: se pasa a lg->item_tex con el recorte, como
+// render_item en obs-scene.c, y se dibuja con la matriz del elemento y su modo de fusión
+static void draw_item_textured(struct live_glass *lg, obs_sceneitem_t *item, obs_source_t *src)
+{
+	struct obs_sceneitem_crop c;
+	obs_sceneitem_get_crop(item, &c);
+	int w = (int)obs_source_get_width(src), h = (int)obs_source_get_height(src);
+	int cx = w - c.left - c.right, cy = h - c.top - c.bottom;
+	if (cx <= 0 || cy <= 0)
+		return;
+	gs_texrender_reset(lg->item_tex);
+	if (!gs_texrender_begin(lg->item_tex, (uint32_t)cx, (uint32_t)cy))
+		return;
+	struct vec4 clear;
+	vec4_zero(&clear);
+	gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+	gs_ortho(0.0f, (float)cx, 0.0f, (float)cy, -100.0f, 100.0f);
+	gs_matrix_translate3f(-(float)c.left, -(float)c.top, 0.0f);
+	gs_blend_state_push();
+	gs_reset_blend_state();
+	obs_source_video_render(src);
+	gs_blend_state_pop();
+	gs_texrender_end(lg->item_tex);
+
+	size_t mode = (size_t)obs_sceneitem_get_blending_mode(item);
+	if (mode >= sizeof(blend_params) / sizeof(blend_params[0]))
+		mode = 0;
+	gs_blend_state_push();
+	gs_blend_function_separate(blend_params[mode].src_c, blend_params[mode].dst_c, blend_params[mode].src_a,
+				   blend_params[mode].dst_a);
+	gs_blend_op(blend_params[mode].op);
+	gs_effect_t *e = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+	gs_texture_t *tex = gs_texrender_get_texture(lg->item_tex);
+	gs_effect_set_texture(gs_effect_get_param_by_name(e, "image"), tex);
+	while (gs_effect_loop(e, "Draw"))
+		gs_draw_sprite(tex, 0, (uint32_t)cx, (uint32_t)cy);
+	gs_blend_op(GS_BLEND_OP_ADD);
+	gs_blend_state_pop();
+}
+
+struct bg_walk {
+	struct live_glass *lg;
+	obs_source_t *self;
+};
+
+// Dibuja un elemento de la escena del fondo. La propia fuente no se dibuja; un grupo que la
+// contiene se recorre por dentro para dibujar el resto de sus elementos.
+static bool draw_bg_item(obs_scene_t *scene, obs_sceneitem_t *item, void *param)
+{
+	UNUSED_PARAMETER(scene);
+	struct bg_walk *walk = param;
+	obs_source_t *src = obs_sceneitem_get_source(item);
+	if (src == walk->self || !obs_sceneitem_visible(item))
+		return true;
+	struct matrix4 m;
+	obs_sceneitem_get_draw_transform(item, &m);
+	gs_matrix_push();
+	gs_matrix_mul(&m);
+	if (obs_sceneitem_is_group(item) &&
+	    obs_scene_find_source(obs_sceneitem_group_get_scene(item), obs_source_get_name(walk->self)))
+		obs_sceneitem_group_enum_items(item, draw_bg_item, walk);
+	else if (item_uses_texture(item))
+		draw_item_textured(walk->lg, item, src);
+	else
+		obs_source_video_render(src);
+	gs_matrix_pop();
+	return true;
+}
+
+// Dibuja el fondo (la escena sin esta fuente) en lg->background. Se hace en video_tick, fuera del
+// dibujo de la fuente: mientras OBS pasa una fuente por sus filtros, si alguien la vuelve a dibujar
+// la dibuja sin filtros, y las fuentes que se dibujan solas saldrían en su propio fondo.
 //
-// Hay dos momentos para hacerlo y cada uno falla en un caso, así que se elige según el elemento:
-//
-// - En video_tick (lo normal): fuera del dibujo de la fuente. Desde video_render no se puede en
-//   general, porque mientras OBS pasa una fuente por sus filtros, si alguien la vuelve a dibujar
-//   la dibuja sin filtros: las fuentes que se dibujan solas (squircle, color, navegador, video…)
-//   saldrían en su propio fondo y el vidrio se vería del color de la fuente.
-// - En video_render, cuando el elemento (o su grupo) se dibuja con textura propia de OBS (recorte,
-//   filtro de escala, modo de fusión, escena anidada): esa textura se reinicia una vez por cuadro
-//   en el tick de la escena, y capturando en el tick el fondo se quedaba con la copia vieja de la
-//   propia fuente, o la fuente se quedaba vacía en el cuadro.
+// La escena se recorre elemento por elemento en vez de dibujarla entera, para no pasar por la
+// textura que OBS usa para dibujar el propio elemento (recorte, fusión, escena anidada): esa
+// textura se reinicia una vez por cuadro, y dibujarla desde aquí la dejaba vacía o, desde el
+// dibujo de la fuente, abierta dos veces, y entonces la salida seguía dibujando en el fondo del
+// vidrio en vez de en la pantalla.
 static void capture_background(struct live_glass *lg)
 {
 	obs_source_t *scene = lg->found ? obs_weak_source_get_source(lg->scene_weak) : NULL;
@@ -301,12 +445,20 @@ static void capture_background(struct live_glass *lg)
 			gs_ortho(0.0f, (float)cw, 0.0f, (float)ch, -100.0f, 100.0f);
 			gs_blend_state_push();
 			gs_reset_blend_state();
-			obs_source_video_render(scene);
+			struct bg_walk walk = {lg, obs_filter_get_parent(lg->context)};
+			obs_scene_enum_items(obs_scene_from_source(scene), draw_bg_item, &walk);
 			gs_blend_state_pop();
 			gs_texrender_end(lg->background);
 			lg->bg_w = cw;
 			lg->bg_h = ch;
 			lg->has_bg = true;
+			if (lg->adapt > 0.001f && lg->effect) {
+				gs_blend_state_push();
+				gs_reset_blend_state();
+				gs_enable_blending(false);
+				downsample_background(lg);
+				gs_blend_state_pop();
+			}
 		}
 		lg->capturing = false;
 	}
@@ -324,8 +476,6 @@ static void tick_capture(struct live_glass *lg)
 		lg->has_bg = false;
 		return;
 	}
-	if (lg->item_textured)
-		return;
 	obs_source_t *parent = obs_filter_get_parent(lg->context);
 	if (!parent || (!wanted && !obs_source_showing(parent)))
 		return;
@@ -383,8 +533,6 @@ static void lg_render(void *data, gs_effect_t *unused)
 		return;
 
 	lg->wanted = true;
-	if (lg->item_textured)
-		capture_background(lg);
 	obs_source_t *target = obs_filter_get_target(lg->context);
 	uint32_t w = obs_source_get_base_width(target);
 	uint32_t h = obs_source_get_base_height(target);
@@ -405,10 +553,20 @@ static void lg_render(void *data, gs_effect_t *unused)
 
 	gs_effect_t *e = lg->effect;
 	gs_effect_set_texture(gs_effect_get_param_by_name(e, "bg"), gs_texrender_get_texture(lg->background));
+	gs_effect_set_texture(gs_effect_get_param_by_name(e, "bg_small"), gs_texrender_get_texture(lg->small[1]));
 	gs_effect_set_matrix4(gs_effect_get_param_by_name(e, "local_to_scene"), &m);
 	struct vec2 v;
 	vec2_set(&v, (float)w, (float)h);
 	gs_effect_set_vec2(gs_effect_get_param_by_name(e, "size"), &v);
+	const uint32_t mg = lg->margin;
+	vec2_set(&v, (float)(w + 2 * mg), (float)(h + 2 * mg));
+	gs_effect_set_vec2(gs_effect_get_param_by_name(e, "out_size"), &v);
+	set_float(e, "margin", (float)mg);
+	set_float(e, "rim_line", lg->rim_line);
+	set_float(e, "shadow_opacity", lg->shadow);
+	set_float(e, "shadow_size", lg->shadow_size);
+	set_float(e, "adapt_bg", lg->adapt);
+	set_float(e, "content_over", lg->content);
 	vec2_set(&v, (float)cw, (float)ch);
 	gs_effect_set_vec2(gs_effect_get_param_by_name(e, "scene_size"), &v);
 	set_float(e, "px_scale", px_scale);
@@ -434,7 +592,7 @@ static void lg_render(void *data, gs_effect_t *unused)
 
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
-	obs_source_process_filter_end(lg->context, e, w, h);
+	obs_source_process_filter_end(lg->context, e, w + 2 * mg, h + 2 * mg);
 	gs_blend_state_pop();
 }
 
@@ -473,15 +631,23 @@ static obs_properties_t *lg_properties(void *data)
 	obs_properties_add_color_alpha(props, S_TINT_COLOR, obs_module_text("TintColor"));
 	slider(props, S_TINT_AMOUNT, "TintAmount", 0.0, 1.0, 0.01);
 	slider(props, S_TINT_EDGE, "TintEdge", 0.0, 1.0, 0.01);
+	slider(props, S_ADAPT, "AdaptBg", 0.0, 1.0, 0.01);
+	obs_property_set_long_description(obs_properties_get(props, S_ADAPT), obs_module_text("AdaptBg.Help"));
 	slider(props, S_HIGHLIGHT, "Highlight", 0.0, 2.0, 0.01);
 	slider(props, S_LIGHT_ANGLE, "LightAngle", 0.0, 360.0, 1.0);
 	slider(props, S_LIGHT_SPEED, "LightSpeed", -180.0, 180.0, 1.0);
 	slider(props, S_BACK_LIGHT, "BackLight", 0.0, 1.0, 0.01);
+	slider(props, S_RIM_LINE, "RimLine", 0.0, 1.0, 0.01);
 	slider(props, S_BEZEL_PROFILE, "BezelProfile", 0.0, 2.0, 0.01);
 	slider(props, S_FROST, "Frost", 0.0, 1.0, 0.01);
 	slider(props, S_WAVE, "Wave", 0.0, 30.0, 0.5);
 	slider(props, S_WAVE_SPEED, "WaveSpeed", 0.0, 10.0, 0.1);
 	obs_properties_add_bool(props, S_SMOOTH_BEVEL, obs_module_text("SmoothBevel"));
+	slider(props, S_SHADOW, "Shadow", 0.0, 1.0, 0.01);
+	slider(props, S_SHADOW_SIZE, "ShadowSize", 1.0, 120.0, 0.5);
+	obs_property_set_long_description(obs_properties_get(props, S_SHADOW), obs_module_text("Shadow.Help"));
+	slider(props, S_CONTENT, "ContentOver", 0.0, 1.0, 0.01);
+	obs_property_set_long_description(obs_properties_get(props, S_CONTENT), obs_module_text("ContentOver.Help"));
 	return props;
 }
 
@@ -506,6 +672,11 @@ static void lg_defaults(obs_data_t *settings)
 	obs_data_set_default_double(settings, S_WAVE, 0.0);
 	obs_data_set_default_double(settings, S_WAVE_SPEED, 1.5);
 	obs_data_set_default_bool(settings, S_SMOOTH_BEVEL, true);
+	obs_data_set_default_double(settings, S_RIM_LINE, 0.0);
+	obs_data_set_default_double(settings, S_SHADOW, 0.0);
+	obs_data_set_default_double(settings, S_SHADOW_SIZE, 24.0);
+	obs_data_set_default_double(settings, S_ADAPT, 0.0);
+	obs_data_set_default_double(settings, S_CONTENT, 0.0);
 }
 
 struct obs_source_info live_glass_filter = {
@@ -520,4 +691,6 @@ struct obs_source_info live_glass_filter = {
 	.get_properties = lg_properties,
 	.video_tick = lg_tick,
 	.video_render = lg_render,
+	.get_width = lg_get_width,
+	.get_height = lg_get_height,
 };
