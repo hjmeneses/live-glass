@@ -76,9 +76,9 @@ struct live_glass {
 	obs_weak_source_t *scene_weak;
 	struct matrix4 xform; // píxel de la fuente (sin recorte) -> píxel de la escena
 	bool found;
-	bool wanted;        // alguien dibujó la fuente desde la última captura
-	bool has_bg;        // la última captura del fondo salió bien
-	char *last_state;   // último estado anotado en el log
+	bool wanted;      // alguien dibujó la fuente desde la última captura
+	bool has_bg;      // la última captura del fondo salió bien
+	char *last_state; // último estado anotado en el log
 	uint32_t bg_w, bg_h;
 	float elapsed;
 	float blur_radius, bezel, refraction, magnification, dispersion, saturation;
