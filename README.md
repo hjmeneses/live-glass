@@ -43,6 +43,7 @@ Las distancias van en píxeles de la escena, así el vidrio se ve igual aunque e
 | Tinte | Liso, degradado lineal o degradado radial |
 | Color del tinte / Segundo color del tinte | El tinte liso usa el primero; los degradados van del primero al segundo (el radial, del centro a las esquinas) |
 | Ángulo del degradado / Giro del degradado | Dirección del degradado lineal (0° = de izquierda a derecha, 90° = de arriba abajo) y cuántos grados por segundo gira |
+| Centro del degradado (horizontal / vertical) / Tamaño del degradado | Desde dónde arranca y cuánto mide, en % de la caja de la fuente: con 50 / 50 / 100 el lineal va de borde a borde; con centro horizontal 20 y tamaño 40 va del 0 % al 40 % del ancho. El centro puede quedar fuera de la fuente (-50 a 150) |
 | Cantidad de tinte / Tinte en el bisel | Cuánto tiñe el vidrio; el último lo desvanece hacia la orilla |
 | Brillo de borde / Ángulo de la luz / Giro de la luz / Luz del lado opuesto | Reflejo en la orilla |
 | Filo de luz | Línea nítida en el canto con un brillo suave hacia dentro, como el vidrio de macOS 26; más fuerte en los cantos de frente a la luz y en el opuesto. Se ve mejor con **Bisel suave** |
@@ -115,6 +116,7 @@ Distances are in scene pixels, so the glass looks the same even if you scale the
 | Tint | Solid, linear gradient or radial gradient |
 | Tint color / Second tint color | Solid tint uses the first; gradients go from the first to the second (radial: from the center to the corners) |
 | Gradient angle / Gradient spin | Direction of the linear gradient (0° = left to right, 90° = top to bottom) and how many degrees per second it turns |
+| Gradient center (horizontal / vertical) / Gradient size | Where it starts and how big it is, in % of the source's box: with 50 / 50 / 100 the linear one runs edge to edge; with horizontal center 20 and size 40 it goes from 0 % to 40 % of the width. The center can sit outside the source (-50 to 150) |
 | Tint amount / Tint on the bezel | How much the glass is tinted; the last one fades it toward the edge |
 | Edge highlight / Light angle / Light rotation / Light on the opposite side | Reflection on the edge |
 | Light rim | Sharp line on the edge with a soft glow inward, like macOS 26 glass; stronger on the edges facing the light and on the opposite one. Looks best with **Smooth bevel** |

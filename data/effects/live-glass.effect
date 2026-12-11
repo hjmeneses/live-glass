@@ -31,6 +31,8 @@ uniform float tint_mode;          // 0 liso, 1 degradado lineal, 2 degradado rad
 uniform float4 tint_color2;
 uniform float tint_angle;         // grados: 0 = de izquierda a derecha, 90 = de arriba abajo
 uniform float tint_speed;         // grados por segundo que gira el degradado lineal
+uniform float2 tint_center;        // centro del degradado, en fracción de la caja (0.5, 0.5 = el centro)
+uniform float tint_scale;          // tamaño del degradado, en fracción de la caja (1 = de borde a borde)
 uniform float highlight;
 uniform float light_angle;
 uniform float light_speed;
@@ -311,11 +313,13 @@ float4 PSGlass(VertData v_in) : TARGET
 	// Saturación, tinte y grano de escarcha
 	float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
 	col = lerp(float3(lum, lum, lum), col, saturation_amount);
-	// Tinte liso o en degradado entre dos colores. El degradado se mide en la caja de la fuente:
-	// el lineal va de un lado al opuesto en la dirección del ángulo y el radial del centro al borde.
+	// Tinte liso o en degradado entre dos colores. El degradado se mide en la caja de la fuente,
+	// desde su centro (movible) y con su tamaño: con los valores por defecto el lineal va de un lado
+	// al opuesto en la dirección del ángulo y el radial del centro a las esquinas.
 	float4 tc = tint_color;
 	if (tint_mode > 0.5) {
-		float2 q = (uv - 0.5) * size;
+		float sc = max(tint_scale, 0.01);
+		float2 q = (uv - tint_center) * size / sc;
 		float g;
 		if (tint_mode < 1.5) {
 			float a = radians(tint_angle + tint_speed * elapsed_time);

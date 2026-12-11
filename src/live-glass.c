@@ -47,6 +47,9 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define S_TINT_COLOR2 "tint_color2"
 #define S_TINT_ANGLE "tint_angle"
 #define S_TINT_SPEED "tint_speed"
+#define S_TINT_CX "tint_center_x"
+#define S_TINT_CY "tint_center_y"
+#define S_TINT_SIZE "tint_size"
 #define S_HIGHLIGHT "highlight"
 #define S_LIGHT_ANGLE "light_angle"
 #define S_LIGHT_SPEED "light_speed"
@@ -87,7 +90,7 @@ struct live_glass {
 	float elapsed;
 	float blur_radius, bezel, refraction, magnification, dispersion, saturation;
 	struct vec4 tint_color, tint_color2;
-	float tint_mode, tint_angle, tint_speed;
+	float tint_mode, tint_angle, tint_speed, tint_cx, tint_cy, tint_size;
 	float tint_amount, tint_edge, highlight, light_angle, light_speed, back_light;
 	float bezel_profile, frost, wave, wave_speed;
 	bool smooth_bevel;
@@ -234,6 +237,9 @@ static void lg_update(void *data, obs_data_t *settings)
 	vec4_from_rgba(&lg->tint_color2, (uint32_t)obs_data_get_int(settings, S_TINT_COLOR2));
 	lg->tint_angle = (float)obs_data_get_double(settings, S_TINT_ANGLE);
 	lg->tint_speed = (float)obs_data_get_double(settings, S_TINT_SPEED);
+	lg->tint_cx = (float)obs_data_get_double(settings, S_TINT_CX) / 100.0f;
+	lg->tint_cy = (float)obs_data_get_double(settings, S_TINT_CY) / 100.0f;
+	lg->tint_size = (float)obs_data_get_double(settings, S_TINT_SIZE) / 100.0f;
 	lg->highlight = (float)obs_data_get_double(settings, S_HIGHLIGHT);
 	lg->light_angle = (float)obs_data_get_double(settings, S_LIGHT_ANGLE);
 	lg->light_speed = (float)obs_data_get_double(settings, S_LIGHT_SPEED);
@@ -593,6 +599,10 @@ static void lg_render(void *data, gs_effect_t *unused)
 	gs_effect_set_vec4(gs_effect_get_param_by_name(e, "tint_color2"), &lg->tint_color2);
 	set_float(e, "tint_angle", lg->tint_angle);
 	set_float(e, "tint_speed", lg->tint_speed);
+	struct vec2 tcen;
+	vec2_set(&tcen, lg->tint_cx, lg->tint_cy);
+	gs_effect_set_vec2(gs_effect_get_param_by_name(e, "tint_center"), &tcen);
+	set_float(e, "tint_scale", lg->tint_size);
 	set_float(e, "highlight", lg->highlight);
 	set_float(e, "light_angle", lg->light_angle);
 	set_float(e, "light_speed", lg->light_speed);
@@ -624,8 +634,8 @@ static void slider(obs_properties_t *props, const char *name, const char *text, 
 	obs_properties_add_float_slider(props, name, obs_module_text(text), min, max, step);
 }
 
-// Muestra solo lo que usa el tipo de tinte: el segundo color con los degradados; ángulo y giro con
-// el lineal
+// Muestra solo lo que usa el tipo de tinte: segundo color, centro y tamaño con los degradados;
+// ángulo y giro con el lineal
 static bool tint_mode_modified(obs_properties_t *props, obs_property_t *p, obs_data_t *settings)
 {
 	UNUSED_PARAMETER(p);
@@ -633,6 +643,9 @@ static bool tint_mode_modified(obs_properties_t *props, obs_property_t *p, obs_d
 	obs_property_set_visible(obs_properties_get(props, S_TINT_COLOR2), mode != 0);
 	obs_property_set_visible(obs_properties_get(props, S_TINT_ANGLE), mode == 1);
 	obs_property_set_visible(obs_properties_get(props, S_TINT_SPEED), mode == 1);
+	obs_property_set_visible(obs_properties_get(props, S_TINT_CX), mode != 0);
+	obs_property_set_visible(obs_properties_get(props, S_TINT_CY), mode != 0);
+	obs_property_set_visible(obs_properties_get(props, S_TINT_SIZE), mode != 0);
 	return true;
 }
 
@@ -663,6 +676,9 @@ static obs_properties_t *lg_properties(void *data)
 	obs_properties_add_color_alpha(props, S_TINT_COLOR2, obs_module_text("TintColor2"));
 	slider(props, S_TINT_ANGLE, "TintAngle", 0.0, 360.0, 1.0);
 	slider(props, S_TINT_SPEED, "TintSpeed", -180.0, 180.0, 1.0);
+	slider(props, S_TINT_CX, "TintCenterX", -50.0, 150.0, 1.0);
+	slider(props, S_TINT_CY, "TintCenterY", -50.0, 150.0, 1.0);
+	slider(props, S_TINT_SIZE, "TintSize", 5.0, 300.0, 1.0);
 	slider(props, S_TINT_AMOUNT, "TintAmount", 0.0, 1.0, 0.01);
 	slider(props, S_TINT_EDGE, "TintEdge", 0.0, 1.0, 0.01);
 	slider(props, S_ADAPT, "AdaptBg", 0.0, 1.0, 0.01);
@@ -701,6 +717,9 @@ static void lg_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, S_TINT_COLOR2, 0xFFFF9A4A);
 	obs_data_set_default_double(settings, S_TINT_ANGLE, 0.0);
 	obs_data_set_default_double(settings, S_TINT_SPEED, 0.0);
+	obs_data_set_default_double(settings, S_TINT_CX, 50.0);
+	obs_data_set_default_double(settings, S_TINT_CY, 50.0);
+	obs_data_set_default_double(settings, S_TINT_SIZE, 100.0);
 	obs_data_set_default_double(settings, S_HIGHLIGHT, 0.8);
 	obs_data_set_default_double(settings, S_LIGHT_ANGLE, 135.0);
 	obs_data_set_default_double(settings, S_LIGHT_SPEED, 0.0);
