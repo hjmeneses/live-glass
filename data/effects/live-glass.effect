@@ -27,6 +27,12 @@ uniform float saturation_amount;
 uniform float4 tint_color;
 uniform float tint_amount;
 uniform float tint_edge;
+uniform float tint_mode;          // 0 liso, 1 degradado lineal, 2 degradado radial
+uniform float4 tint_color2;
+uniform float tint_angle;         // grados: 0 = de izquierda a derecha, 90 = de arriba abajo
+uniform float tint_speed;         // grados por segundo que gira el degradado lineal
+uniform float2 tint_center;        // centro del degradado, en fracción de la caja (0.5, 0.5 = el centro)
+uniform float tint_scale;          // tamaño del degradado, en fracción de la caja (1 = de borde a borde)
 uniform float highlight;
 uniform float light_angle;
 uniform float light_speed;
@@ -307,8 +313,27 @@ float4 PSGlass(VertData v_in) : TARGET
 	// Saturación, tinte y grano de escarcha
 	float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
 	col = lerp(float3(lum, lum, lum), col, saturation_amount);
-	float tint_k = tint_amount * tint_color.a * (1.0 - tint_edge * edge);
-	col = lerp(col, tint_color.rgb, tint_k);
+	// Tinte liso o en degradado entre dos colores. El degradado se mide en la caja de la fuente,
+	// desde su centro (movible) y con su tamaño: con los valores por defecto el lineal va de un lado
+	// al opuesto en la dirección del ángulo y el radial del centro a las esquinas.
+	float4 tc = tint_color;
+	if (tint_mode > 0.5) {
+		float sc = max(tint_scale, 0.01);
+		float2 q = (uv - tint_center) * size / sc;
+		float g;
+		if (tint_mode < 1.5) {
+			float a = radians(tint_angle + tint_speed * elapsed_time);
+			float2 dir = float2(cos(a), sin(a));
+			float ext = abs(dir.x) * size.x + abs(dir.y) * size.y;
+			g = 0.5 + dot(q, dir) / max(ext, 1.0);
+		} else {
+			// 1 en las esquinas de la caja: el centro queda amplio y el segundo color en las puntas
+			g = length(q / max(0.5 * size, float2(1.0, 1.0))) * 0.7071;
+		}
+		tc = lerp(tint_color, tint_color2, saturate(g));
+	}
+	float tint_k = tint_amount * tc.a * (1.0 - tint_edge * edge);
+	col = lerp(col, tc.rgb, tint_k);
 
 	// Adaptar al fondo: el brillo de la escena alrededor (el fondo reducido a 1/64, con filtro lineal)
 	// decide si el vidrio se oscurece (fondo claro) o se aclara (fondo oscuro), para que lo que va

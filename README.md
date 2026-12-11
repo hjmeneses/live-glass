@@ -26,7 +26,6 @@ Un filtro de OBS solo ve los píxeles de su propia fuente, así que el vidrio no
 - **Qué se ve a través:** toda la escena menos la propia fuente, incluidas las capas que estén encima de ella.
 - **Costo:** dibuja la escena una vez más por cada fuente con el filtro.
 - **Grupos:** el filtro toma en cuenta el grupo cuando la fuente está dentro de uno y refracta la escena de afuera, no solo el grupo. Si la fuente está en una escena anidada, el vidrio refracta esa escena anidada, no la de afuera.
-- **Límite conocido:** si la fuente se dibuja sola (color, squircle, navegador, video) y además su elemento tiene recorte, filtro de escala o un modo de fusión distinto de Normal, la fuente puede verse en su propio fondo.
 
 ## Propiedades
 
@@ -41,7 +40,11 @@ Las distancias van en píxeles de la escena, así el vidrio se ve igual aunque e
 | Magnificación del interior | Zoom del interior hacia el centro de la fuente |
 | Dispersión de color | Separa rojo, verde y azul en el bisel |
 | Saturación | Saturación del fondo a través del vidrio |
-| Color del tinte / Cantidad de tinte / Tinte en el bisel | Tinte del vidrio; el último lo desvanece hacia la orilla |
+| Tinte | Liso, degradado lineal o degradado radial |
+| Color del tinte / Segundo color del tinte | El tinte liso usa el primero; los degradados van del primero al segundo (el radial, del centro a las esquinas) |
+| Ángulo del degradado / Giro del degradado | Dirección del degradado lineal (0° = de izquierda a derecha, 90° = de arriba abajo) y cuántos grados por segundo gira |
+| Centro del degradado (horizontal / vertical) / Tamaño del degradado | Desde dónde arranca y cuánto mide, en % de la caja de la fuente: con 50 / 50 / 100 el lineal va de borde a borde; con centro horizontal 20 y tamaño 40 va del 0 % al 40 % del ancho. El centro puede quedar fuera de la fuente (-50 a 150) |
+| Cantidad de tinte / Tinte en el bisel | Cuánto tiñe el vidrio; el último lo desvanece hacia la orilla |
 | Brillo de borde / Ángulo de la luz / Giro de la luz / Luz del lado opuesto | Reflejo en la orilla |
 | Filo de luz | Línea nítida en el canto con un brillo suave hacia dentro, como el vidrio de macOS 26; más fuerte en los cantos de frente a la luz y en el opuesto. Se ve mejor con **Bisel suave** |
 | Adaptar al fondo | Oscurece el vidrio sobre fondos claros y lo aclara sobre oscuros, según el brillo de la escena alrededor, para que lo que va encima se lea |
@@ -96,7 +99,6 @@ An OBS filter only sees the pixels of its own source, so glass cannot read what 
 - **What shows through:** the whole scene except the source itself, including the layers above it.
 - **Cost:** it draws the scene once more for each source with the filter.
 - **Groups:** the filter accounts for the group when the source is inside one and refracts the scene outside, not just the group. If the source is in a nested scene, the glass refracts that nested scene, not the outer one.
-- **Known limit:** if the source draws itself (colour, squircle, browser, video) and its item also has a crop, a scale filter or a blend mode other than Normal, the source may show up in its own background.
 
 ### Properties
 
@@ -111,7 +113,11 @@ Distances are in scene pixels, so the glass looks the same even if you scale the
 | Interior magnification | Zoom of the inside toward the centre of the source |
 | Color dispersion | Splits red, green and blue at the bezel |
 | Saturation | Saturation of the background through the glass |
-| Tint color / Tint amount / Tint on the bezel | Tint of the glass; the last one fades it toward the edge |
+| Tint | Solid, linear gradient or radial gradient |
+| Tint color / Second tint color | Solid tint uses the first; gradients go from the first to the second (radial: from the center to the corners) |
+| Gradient angle / Gradient spin | Direction of the linear gradient (0° = left to right, 90° = top to bottom) and how many degrees per second it turns |
+| Gradient center (horizontal / vertical) / Gradient size | Where it starts and how big it is, in % of the source's box: with 50 / 50 / 100 the linear one runs edge to edge; with horizontal center 20 and size 40 it goes from 0 % to 40 % of the width. The center can sit outside the source (-50 to 150) |
+| Tint amount / Tint on the bezel | How much the glass is tinted; the last one fades it toward the edge |
 | Edge highlight / Light angle / Light rotation / Light on the opposite side | Reflection on the edge |
 | Light rim | Sharp line on the edge with a soft glow inward, like macOS 26 glass; stronger on the edges facing the light and on the opposite one. Looks best with **Smooth bevel** |
 | Adapt to background | Darkens the glass over light backgrounds and lightens it over dark ones, from the brightness of the scene around it, so what sits on top stays readable |
