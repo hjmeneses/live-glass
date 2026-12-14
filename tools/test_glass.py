@@ -43,8 +43,10 @@ DEFAULTS = {"blur_radius": 10.0, "refraction": 45.0, "tint_amount": 0.12, "highl
 
 class OBS:
     def __init__(self):
-        cfg = json.load(open(os.path.join(os.environ["APPDATA"], "obs-studio", "plugin_config", "obs-websocket",
-                                          "config.json"), encoding="utf-8"))
+        # OBS_CONFIG_DIR apunta a otra carpeta obs-studio (por ejemplo la de un OBS portátil)
+        conf_dir = os.environ.get("OBS_CONFIG_DIR") or os.path.join(os.environ["APPDATA"], "obs-studio")
+        cfg = json.load(open(os.path.join(conf_dir, "plugin_config", "obs-websocket", "config.json"),
+                             encoding="utf-8"))
         self.ws = websocket.create_connection(f"ws://127.0.0.1:{cfg['server_port']}", timeout=60)
         hello = json.loads(self.ws.recv())["d"]
         ident = {"rpcVersion": 1}

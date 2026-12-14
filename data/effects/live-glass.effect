@@ -17,6 +17,25 @@ uniform float margin;              // margen por lado (px de la fuente); 0 sin s
 uniform float2 scene_size;         // tamaño de la escena (px)
 uniform float px_scale;            // px de la fuente por px de la escena
 uniform float elapsed_time;
+// Fases de las animaciones, calculadas en el filtro: tiempo × velocidad (clásica) o acumuladas cuadro a
+// cuadro (sin saltos al mover la velocidad en vivo)
+uniform float wave_t = 0.0;             // tiempo de la ondulación líquida
+uniform float tint_turn = 0.0;          // grados girados por el degradado lineal
+uniform float light_turn = 0.0;         // grados girados por la luz
+
+// Desenfoque por pirámide: la escena alrededor del vidrio ya viene desenfocada a media resolución
+uniform float blur_mode = 0.0;          // 0 espiral (32 lecturas), 1 pirámide (1 lectura)
+uniform texture2d pyr;            // resultado de la pirámide (región de la escena, media resolución)
+uniform float2 pyr_origin = {0.0, 0.0};        // esquina de la región en px de la escena
+uniform float2 pyr_size = {1.0, 1.0};          // tamaño de la región en px de la escena
+uniform float pyr_mix = 1.0;            // 0 = nítido, 1 = pirámide (radios muy chicos mezclan)
+
+// Pases de la pirámide (técnicas PyrDown y PyrUp)
+uniform texture2d fine;           // PyrUp: el nivel fino del mismo tamaño que la salida
+uniform float up_w = 1.0;               // PyrUp: cuánto toma del nivel grueso (1 = todo)
+uniform float2 src_offset = {0.0, 0.0};        // PyrDown: uv de origen = src_offset + uv * src_scale
+uniform float2 src_scale = {1.0, 1.0};
+uniform float2 src_texel = {0.001, 0.001};         // texel de la textura de origen
 
 uniform float blur_radius;
 uniform float bezel;
@@ -213,6 +232,17 @@ float3 bevelRays(float2 uv, float radius_px, float2 texel)
 	return float3(n.x, n.y, d_acc / wd_sum);
 }
 
+// La escena desenfocada por la pirámide bajo un punto de la fuente (px de la fuente)
+float3 scenePyr(float2 p)
+{
+	float2 s = mul(local_to_scene, float4(p, 0.0, 1.0)).xy;
+	float3 blurred = pyr.SampleLevel(def_sampler, (s - pyr_origin) / pyr_size, 0.0).rgb;
+	if (pyr_mix >= 0.999)
+		return blurred;
+	float3 sharp = bg.SampleLevel(def_sampler, s / scene_size, 0.0).rgb;
+	return lerp(sharp, blurred, pyr_mix);
+}
+
 // Desenfoque de la escena: 32 muestras en espiral con peso gaussiano, en px de la fuente
 float3 sceneBlur(float2 p, float radius_px, float rot_offset, float t_offset)
 {
@@ -279,7 +309,7 @@ float4 PSGlass(VertData v_in) : TARGET
 	// Ondulación líquida: anclada a la fuente, así se mueve con ella
 	float2 wave_offset = float2(0.0, 0.0);
 	if (liquid_wave > 0.001) {
-		float t = elapsed_time * liquid_speed;
+		float t = wave_t;
 		float2 wp = pos / px_scale * 0.035;
 		float2 w = float2(sin(wp.x + t) * cos(wp.y * 0.8 - t * 0.7),
 				  cos(wp.y + t * 0.9) * sin(wp.x * 0.8 + t * 0.6));
@@ -302,7 +332,16 @@ float4 PSGlass(VertData v_in) : TARGET
 
 	float blur = blur_radius * px_scale;
 	float3 col;
-	if (dispersion < 0.001 || length(disp) / px_scale * dispersion < 0.15) {
+	if (blur_mode > 0.5 && blur > 0.0) {
+		// Pirámide: la escena ya está desenfocada, una lectura por color
+		if (dispersion < 0.001 || length(disp) / px_scale * dispersion < 0.15) {
+			col = scenePyr(p_in + disp);
+		} else {
+			col.r = scenePyr(p_in + disp * (1.0 + dispersion)).r;
+			col.g = scenePyr(p_in + disp).g;
+			col.b = scenePyr(p_in + disp * (1.0 - dispersion)).b;
+		}
+	} else if (dispersion < 0.001 || length(disp) / px_scale * dispersion < 0.15) {
 		col = sceneBlur(p_in + disp, blur, rot, t_off);
 	} else {
 		col.r = sceneBlur(p_in + disp * (1.0 + dispersion), blur, rot, t_off).r;
@@ -322,7 +361,7 @@ float4 PSGlass(VertData v_in) : TARGET
 		float2 q = (uv - tint_center) * size / sc;
 		float g;
 		if (tint_mode < 1.5) {
-			float a = radians(tint_angle + tint_speed * elapsed_time);
+			float a = radians(tint_angle + tint_turn);
 			float2 dir = float2(cos(a), sin(a));
 			float ext = abs(dir.x) * size.x + abs(dir.y) * size.y;
 			g = 0.5 + dot(q, dir) / max(ext, 1.0);
@@ -350,7 +389,7 @@ float4 PSGlass(VertData v_in) : TARGET
 		col += (noise - 0.5) * frost_amount * 0.12;
 
 	// Brillo especular según la luz
-	float ang = radians(light_angle + light_speed * elapsed_time);
+	float ang = radians(light_angle + light_turn);
 	float2 L = float2(cos(ang), -sin(ang));
 	float facing = max(dot(n, L), 0.0) + back_light * max(dot(n, -L), 0.0);
 	float rim = pow(edge, 4.0) * facing;
@@ -394,6 +433,68 @@ float4 PSDown(VertData v_in) : TARGET
 		}
 	}
 	return acc / 16.0;
+}
+
+// Pirámide de desenfoque (dual filter), como la de Rune (https://github.com/anomalyco/rune), MIT,
+// Copyright (c) 2026 Anomaly: bajada de 13 lecturas (Jimenez, "Next Generation Post Processing in
+// Call of Duty", 2014) y subida con una tienda de 3 x 3.
+float4 pyrSample(float2 uv)
+{
+	return image.SampleLevel(def_sampler, uv, 0.0);
+}
+
+float4 PSPyrDown(VertData v_in) : TARGET
+{
+	float2 uv = src_offset + v_in.uv * src_scale;
+	float2 t = src_texel;
+	float4 a = pyrSample(uv + t * float2(-2.0, -2.0));
+	float4 b = pyrSample(uv + t * float2(0.0, -2.0));
+	float4 c = pyrSample(uv + t * float2(2.0, -2.0));
+	float4 d = pyrSample(uv + t * float2(-1.0, -1.0));
+	float4 e = pyrSample(uv + t * float2(1.0, -1.0));
+	float4 f = pyrSample(uv + t * float2(-2.0, 0.0));
+	float4 g = pyrSample(uv);
+	float4 h = pyrSample(uv + t * float2(2.0, 0.0));
+	float4 i = pyrSample(uv + t * float2(-1.0, 1.0));
+	float4 j = pyrSample(uv + t * float2(1.0, 1.0));
+	float4 k = pyrSample(uv + t * float2(-2.0, 2.0));
+	float4 l = pyrSample(uv + t * float2(0.0, 2.0));
+	float4 m = pyrSample(uv + t * float2(2.0, 2.0));
+	return (d + e + i + j) * 0.125 + (a + b + g + f) * 0.03125 + (b + c + h + g) * 0.03125 +
+	       (f + g + l + k) * 0.03125 + (g + h + m + l) * 0.03125;
+}
+
+float4 PSPyrUp(VertData v_in) : TARGET
+{
+	// Tienda de 3 x 3 del nivel grueso (image), con el espaciado de sus texels
+	float2 uv = v_in.uv;
+	float2 t = src_texel;
+	float4 c = pyrSample(uv) * 4.0;
+	c += (pyrSample(uv + float2(t.x, 0.0)) + pyrSample(uv - float2(t.x, 0.0)) + pyrSample(uv + float2(0.0, t.y)) +
+	      pyrSample(uv - float2(0.0, t.y))) * 2.0;
+	c += pyrSample(uv + t) + pyrSample(uv - t) + pyrSample(uv + float2(t.x, -t.y)) +
+	     pyrSample(uv + float2(-t.x, t.y));
+	c /= 16.0;
+	float4 f = fine.SampleLevel(def_sampler, uv, 0.0);
+	return lerp(f, c, up_w);
+}
+
+technique PyrDown
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSPyrDown(v_in);
+	}
+}
+
+technique PyrUp
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSPyrUp(v_in);
+	}
 }
 
 technique Down

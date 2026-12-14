@@ -64,6 +64,21 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define S_SHADOW_SIZE "shadow_size"
 #define S_ADAPT "adapt_bg"
 #define S_CONTENT "content_over"
+#define S_ANIM_SMOOTH "anim_smooth"
+#define S_BLUR_MODE "blur_mode"
+#define S_GPU_STATS "gpu_stats"
+
+#define PYR_LEVELS 6
+#define TWO_PI 6.283185307179586
+
+// Costo en GPU de una parte del dibujo: una medición a la vez, leída cuando la GPU la termina
+struct gpu_probe {
+	gs_timer_range_t *range;
+	gs_timer_t *timer;
+	bool pending;
+	double sum_ms;
+	int count;
+};
 
 struct live_glass {
 	obs_source_t *context;
@@ -96,6 +111,25 @@ struct live_glass {
 	bool smooth_bevel;
 	float rim_line, shadow, shadow_size, adapt, content;
 	uint32_t margin; // px de la fuente que se agregan alrededor para la sombra
+
+	// Animación sin saltos: cada fase avanza velocidad × segundos en cada cuadro, así cambiar la
+	// velocidad en vivo cambia el ritmo desde donde va y no recoloca la animación entera
+	bool anim_smooth;
+	double wave_phase, tint_phase, light_phase;
+
+	// Desenfoque: 0 espiral en el shader (32 lecturas por color), 1 pirámide. La pirámide se arma en
+	// video_tick sobre la región de la escena que el vidrio puede leer, no sobre la escena entera.
+	int blur_mode;
+	gs_texrender_t *pyr_down[PYR_LEVELS], *pyr_up[PYR_LEVELS];
+	gs_texture_t *pyr_result;
+	struct vec2 pyr_origin, pyr_size; // región en px de la escena
+	float pyr_mix;
+	bool has_pyr;
+
+	// Medición opcional del costo en GPU, al log cada 5 s
+	bool gpu_stats;
+	struct gpu_probe probe_glass, probe_pyr;
+	float stats_timer;
 };
 
 static const char *lg_get_name(void *unused)
@@ -258,6 +292,9 @@ static void lg_update(void *data, obs_data_t *settings)
 	// Va en px de la fuente y no depende de la escala del elemento, para no cambiar de tamaño cada
 	// vez que la escala cambia.
 	lg->margin = lg->shadow > 0.001f ? (uint32_t)ceilf(lg->shadow_size * 1.3f) + 2 : 0;
+	lg->anim_smooth = obs_data_get_bool(settings, S_ANIM_SMOOTH);
+	lg->blur_mode = (int)obs_data_get_int(settings, S_BLUR_MODE);
+	lg->gpu_stats = obs_data_get_bool(settings, S_GPU_STATS);
 }
 
 static uint32_t lg_get_width(void *data)
@@ -297,6 +334,16 @@ static void *lg_create(obs_data_t *settings, obs_source_t *source)
 	lg->small[0] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	lg->small[1] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	lg->item_tex = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	// La pirámide en media precisión: varios pases de promedios en 8 bits dejarían escalones
+	for (int i = 0; i < PYR_LEVELS; i++) {
+		lg->pyr_down[i] = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
+		lg->pyr_up[i] = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
+	}
+	struct gpu_probe *probes[] = {&lg->probe_glass, &lg->probe_pyr};
+	for (int i = 0; i < 2; i++) {
+		probes[i]->range = gs_timer_range_create();
+		probes[i]->timer = gs_timer_create();
+	}
 	obs_leave_graphics();
 	if (!lg->effect)
 		obs_log(LOG_ERROR, "could not load %s", path);
@@ -316,6 +363,15 @@ static void lg_destroy(void *data)
 	gs_texrender_destroy(lg->small[0]);
 	gs_texrender_destroy(lg->small[1]);
 	gs_texrender_destroy(lg->item_tex);
+	for (int i = 0; i < PYR_LEVELS; i++) {
+		gs_texrender_destroy(lg->pyr_down[i]);
+		gs_texrender_destroy(lg->pyr_up[i]);
+	}
+	struct gpu_probe *probes[] = {&lg->probe_glass, &lg->probe_pyr};
+	for (int i = 0; i < 2; i++) {
+		gs_timer_destroy(probes[i]->timer);
+		gs_timer_range_destroy(probes[i]->range);
+	}
 	obs_leave_graphics();
 	bfree(lg->scene_name);
 	bfree(lg->last_state);
@@ -346,6 +402,190 @@ static void downsample_background(struct live_glass *lg)
 		sw = dw;
 		sh = dh;
 	}
+}
+
+// ------------------------------------------------------------------------- pirámide de desenfoque
+
+// Una pasada de la pirámide de src a tr (w x h)
+static gs_texture_t *pyr_pass(struct live_glass *lg, gs_texrender_t *tr, const char *technique, uint32_t w, uint32_t h)
+{
+	gs_texrender_reset(tr);
+	if (!gs_texrender_begin(tr, w, h))
+		return NULL;
+	gs_ortho(0.0f, (float)w, 0.0f, (float)h, -100.0f, 100.0f);
+	while (gs_effect_loop(lg->effect, technique))
+		gs_draw_sprite(NULL, 0, w, h);
+	gs_texrender_end(tr);
+	return gs_texrender_get_texture(tr);
+}
+
+static void set_vec2_param(gs_effect_t *e, const char *name, float x, float y)
+{
+	struct vec2 v;
+	vec2_set(&v, x, y);
+	gs_effect_set_vec2(gs_effect_get_param_by_name(e, name), &v);
+}
+
+// Pirámide dual filter sobre la región de la escena que el vidrio puede leer (su caja en la escena
+// más lo que la refracción, la ondulación y el propio desenfoque alcanzan). Baja a media resolución y
+// luego a mitades con 13 lecturas, y sube con una tienda de 3 x 3; el nivel donde empieza la subida
+// fija el ancho y up_w mezcla con el nivel fino para que el radio cambie sin escalones.
+//
+// Calibrado con una simulación del filtro: la varianza (px² de la escena) del resultado es lineal en
+// up_w, y en los extremos de cada nivel vale V(1) = 2, V(n + 1) = 4 V(n) + 12 (2, 20, 92, 380, 1532).
+// La espiral del shader es casi una gaussiana de sigma = radio / sqrt(5).
+static void build_pyramid(struct live_glass *lg)
+{
+	lg->has_pyr = false;
+	obs_source_t *target = obs_filter_get_target(lg->context);
+	const float w = target ? (float)obs_source_get_base_width(target) : 0.0f;
+	const float h = target ? (float)obs_source_get_base_height(target) : 0.0f;
+	if (!lg->effect || !lg->has_bg || w <= 0.0f || h <= 0.0f || lg->blur_radius <= 0.0f)
+		return;
+
+	// Nivel de inicio n y mezcla up_w para la varianza que pide el radio
+	const double var = (double)lg->blur_radius * lg->blur_radius / 5.0;
+	int n = 1;
+	double lo = 2.0, hi = 20.0;
+	while (var > hi && n < PYR_LEVELS - 1) {
+		n++;
+		lo = hi;
+		hi = 4.0 * hi + 12.0;
+	}
+	const float up_w = var <= lo ? 0.0f : (float)fmin(1.0, (var - lo) / (hi - lo));
+	// Radios menores que el primer nivel: se mezcla la escena nítida con la media resolución
+	lg->pyr_mix = var >= 2.0 ? 1.0f : (float)sqrt(var / 2.0);
+
+	// Caja de la fuente en la escena
+	float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+	const float cx[4] = {0.0f, w, 0.0f, w}, cy[4] = {0.0f, 0.0f, h, h};
+	for (int i = 0; i < 4; i++) {
+		struct vec3 p, q;
+		vec3_set(&p, cx[i], cy[i], 0.0f);
+		vec3_transform(&q, &p, &lg->xform);
+		x0 = fminf(x0, q.x);
+		y0 = fminf(y0, q.y);
+		x1 = fmaxf(x1, q.x);
+		y1 = fmaxf(y1, q.y);
+	}
+	// Alcance de lo que se lee fuera de la caja, y alineada a los texels del nivel más grueso para que
+	// la pirámide no tiemble cuando la fuente se mueve
+	const float unit = (float)(2 << n);
+	const float reach = fabsf(lg->refraction) * (1.0f + lg->dispersion) + 1.5f * lg->wave +
+			    3.0f * sqrtf((float)var) + 2.0f * unit + 2.0f;
+	x0 = floorf((x0 - reach) / unit) * unit;
+	y0 = floorf((y0 - reach) / unit) * unit;
+	x1 = ceilf((x1 + reach) / unit) * unit;
+	y1 = ceilf((y1 + reach) / unit) * unit;
+	// Tope: una fuente enorme no arma una pirámide mayor que dos veces la escena
+	const float max_w = 2.0f * (float)lg->bg_w + 2.0f * unit, max_h = 2.0f * (float)lg->bg_h + 2.0f * unit;
+	if (x1 - x0 > max_w || y1 - y0 > max_h || x1 <= x0 || y1 <= y0)
+		return;
+
+	gs_effect_t *e = lg->effect;
+	gs_eparam_t *image = gs_effect_get_param_by_name(e, "image");
+	uint32_t lw = (uint32_t)((x1 - x0) / 2.0f), lh = (uint32_t)((y1 - y0) / 2.0f);
+	gs_texture_t *down[PYR_LEVELS] = {0};
+	uint32_t dw[PYR_LEVELS], dh[PYR_LEVELS];
+
+	gs_blend_state_push();
+	gs_reset_blend_state();
+	gs_enable_blending(false);
+
+	// Bajada: el nivel 0 lee la región del fondo capturado
+	const float bw = (float)lg->bg_w, bh = (float)lg->bg_h;
+	gs_effect_set_texture(image, gs_texrender_get_texture(lg->background));
+	set_vec2_param(e, "src_offset", x0 / bw, y0 / bh);
+	set_vec2_param(e, "src_scale", (x1 - x0) / bw, (y1 - y0) / bh);
+	set_vec2_param(e, "src_texel", 1.0f / bw, 1.0f / bh);
+	down[0] = pyr_pass(lg, lg->pyr_down[0], "PyrDown", lw, lh);
+	dw[0] = lw;
+	dh[0] = lh;
+	for (int k = 1; k <= n && down[k - 1]; k++) {
+		dw[k] = dw[k - 1] / 2 ? dw[k - 1] / 2 : 1;
+		dh[k] = dh[k - 1] / 2 ? dh[k - 1] / 2 : 1;
+		gs_effect_set_texture(image, down[k - 1]);
+		set_vec2_param(e, "src_offset", 0.0f, 0.0f);
+		set_vec2_param(e, "src_scale", 1.0f, 1.0f);
+		set_vec2_param(e, "src_texel", 1.0f / (float)dw[k - 1], 1.0f / (float)dh[k - 1]);
+		down[k] = pyr_pass(lg, lg->pyr_down[k], "PyrDown", dw[k], dh[k]);
+	}
+
+	// Subida: solo el primer paso mezcla con up_w; los demás toman todo el nivel grueso
+	gs_texture_t *cur = down[n];
+	for (int m = n - 1; m >= 0 && cur && down[m]; m--) {
+		gs_effect_set_texture(image, cur);
+		gs_effect_set_texture(gs_effect_get_param_by_name(e, "fine"), down[m]);
+		gs_effect_set_float(gs_effect_get_param_by_name(e, "up_w"), m == n - 1 ? up_w : 1.0f);
+		set_vec2_param(e, "src_texel", 1.0f / (float)gs_texture_get_width(cur),
+			       1.0f / (float)gs_texture_get_height(cur));
+		cur = pyr_pass(lg, lg->pyr_up[m], "PyrUp", dw[m], dh[m]);
+	}
+	gs_blend_state_pop();
+
+	if (!cur)
+		return;
+	lg->pyr_result = cur;
+	vec2_set(&lg->pyr_origin, x0, y0);
+	vec2_set(&lg->pyr_size, (float)dw[0] * 2.0f, (float)dh[0] * 2.0f);
+	lg->has_pyr = true;
+}
+
+// ------------------------------------------------------------------------------ costo en GPU
+
+static void probe_begin(struct live_glass *lg, struct gpu_probe *p)
+{
+	if (!lg->gpu_stats || p->pending || !p->range || !p->timer)
+		return;
+	gs_timer_range_begin(p->range);
+	gs_timer_begin(p->timer);
+}
+
+static void probe_end(struct live_glass *lg, struct gpu_probe *p)
+{
+	if (!lg->gpu_stats || p->pending || !p->range || !p->timer)
+		return;
+	gs_timer_end(p->timer);
+	gs_timer_range_end(p->range);
+	p->pending = true;
+}
+
+// Lee la medición si la GPU ya la terminó (sin esperar)
+static void probe_poll(struct gpu_probe *p)
+{
+	if (!p->pending)
+		return;
+	bool disjoint = false;
+	uint64_t freq = 0, ticks = 0;
+	if (!gs_timer_range_get_data(p->range, &disjoint, &freq) || !gs_timer_get_data(p->timer, &ticks))
+		return;
+	p->pending = false;
+	if (!disjoint && freq) {
+		p->sum_ms += (double)ticks * 1000.0 / (double)freq;
+		p->count++;
+	}
+}
+
+static void log_gpu_stats(struct live_glass *lg, float seconds)
+{
+	if (!lg->gpu_stats)
+		return;
+	obs_enter_graphics();
+	probe_poll(&lg->probe_glass);
+	probe_poll(&lg->probe_pyr);
+	obs_leave_graphics();
+	lg->stats_timer += seconds;
+	if (lg->stats_timer < 5.0f)
+		return;
+	lg->stats_timer = 0.0f;
+	obs_source_t *parent = obs_filter_get_parent(lg->context);
+	struct gpu_probe *g = &lg->probe_glass, *p = &lg->probe_pyr;
+	obs_log(LOG_INFO, "'%s': GPU, desenfoque %s (%.1f px): vidrio %.3f ms, pirámide %.3f ms (%d / %d mediciones)",
+		parent ? obs_source_get_name(parent) : "?", lg->blur_mode == 1 ? "pirámide" : "espiral",
+		lg->blur_radius, g->count ? g->sum_ms / g->count : 0.0, p->count ? p->sum_ms / p->count : 0.0, g->count,
+		p->count);
+	g->sum_ms = p->sum_ms = 0.0;
+	g->count = p->count = 0;
 }
 
 // Parámetros de mezcla de cada modo de fusión de OBS (los de obs_blend_mode_params en obs-scene.c)
@@ -496,6 +736,13 @@ static void tick_capture(struct live_glass *lg)
 		return;
 	obs_enter_graphics();
 	capture_background(lg);
+	if (lg->blur_mode == 1) {
+		probe_begin(lg, &lg->probe_pyr);
+		build_pyramid(lg);
+		probe_end(lg, &lg->probe_pyr);
+	} else {
+		lg->has_pyr = false;
+	}
 	obs_leave_graphics();
 }
 
@@ -523,10 +770,16 @@ static void lg_tick(void *data, float seconds)
 {
 	struct live_glass *lg = data;
 	lg->elapsed += seconds;
+	// Fases acumuladas, cada una reducida a su periodo para no perder precisión en sesiones largas:
+	// 360° para los giros y 20π para la ondulación (sus senos van a 1, 0.9, 0.7 y 0.6 veces el tiempo)
+	lg->wave_phase = fmod(lg->wave_phase + (double)lg->wave_speed * seconds, 10.0 * TWO_PI);
+	lg->tint_phase = fmod(lg->tint_phase + (double)lg->tint_speed * seconds, 360.0);
+	lg->light_phase = fmod(lg->light_phase + (double)lg->light_speed * seconds, 360.0);
 	// Se busca en cada cuadro: la fuente puede cambiar de escena, de grupo o de nombre
 	find_target(lg);
 	tick_capture(lg);
 	log_state(lg);
+	log_gpu_stats(lg, seconds);
 }
 
 // ------------------------------------------------------------------------------------- dibujo
@@ -586,6 +839,20 @@ static void lg_render(void *data, gs_effect_t *unused)
 	gs_effect_set_vec2(gs_effect_get_param_by_name(e, "scene_size"), &v);
 	set_float(e, "px_scale", px_scale);
 	set_float(e, "elapsed_time", lg->elapsed);
+	// Clásica: tiempo × velocidad (salta al mover la velocidad); sin saltos: la fase acumulada
+	set_float(e, "wave_t", lg->anim_smooth ? (float)lg->wave_phase : lg->elapsed * lg->wave_speed);
+	set_float(e, "tint_turn", lg->anim_smooth ? (float)lg->tint_phase : lg->tint_speed * lg->elapsed);
+	set_float(e, "light_turn", lg->anim_smooth ? (float)lg->light_phase : lg->light_speed * lg->elapsed);
+	const bool pyramid = lg->blur_mode == 1 && lg->has_pyr && lg->pyr_result;
+	set_float(e, "blur_mode", pyramid ? 1.0f : 0.0f);
+	if (pyramid) {
+		gs_effect_set_texture(gs_effect_get_param_by_name(e, "pyr"), lg->pyr_result);
+		gs_effect_set_vec2(gs_effect_get_param_by_name(e, "pyr_origin"), &lg->pyr_origin);
+		gs_effect_set_vec2(gs_effect_get_param_by_name(e, "pyr_size"), &lg->pyr_size);
+		set_float(e, "pyr_mix", lg->pyr_mix);
+	} else {
+		gs_effect_set_texture(gs_effect_get_param_by_name(e, "pyr"), NULL);
+	}
 	set_float(e, "blur_radius", lg->blur_radius);
 	set_float(e, "bezel", lg->bezel);
 	set_float(e, "refraction", lg->refraction);
@@ -615,7 +882,9 @@ static void lg_render(void *data, gs_effect_t *unused)
 
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+	probe_begin(lg, &lg->probe_glass);
 	obs_source_process_filter_end(lg->context, e, w + 2 * mg, h + 2 * mg);
+	probe_end(lg, &lg->probe_glass);
 	gs_blend_state_pop();
 }
 
@@ -661,6 +930,11 @@ static obs_properties_t *lg_properties(void *data)
 	obs_property_set_long_description(p, obs_module_text("Scene.Help"));
 
 	slider(props, S_BLUR, "Blur", 0.0, 40.0, 0.5);
+	obs_property_t *bm = obs_properties_add_list(props, S_BLUR_MODE, obs_module_text("BlurMode"),
+						     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+	obs_property_list_add_int(bm, obs_module_text("BlurMode.Spiral"), 0);
+	obs_property_list_add_int(bm, obs_module_text("BlurMode.Pyramid"), 1);
+	obs_property_set_long_description(bm, obs_module_text("BlurMode.Help"));
 	slider(props, S_BEZEL, "Bezel", 1.0, 120.0, 1.0);
 	slider(props, S_REFRACTION, "Refraction", -150.0, 150.0, 1.0);
 	slider(props, S_MAGNIFICATION, "Magnification", 0.8, 1.5, 0.01);
@@ -698,6 +972,10 @@ static obs_properties_t *lg_properties(void *data)
 	obs_property_set_long_description(obs_properties_get(props, S_SHADOW), obs_module_text("Shadow.Help"));
 	slider(props, S_CONTENT, "ContentOver", 0.0, 1.0, 0.01);
 	obs_property_set_long_description(obs_properties_get(props, S_CONTENT), obs_module_text("ContentOver.Help"));
+	obs_properties_add_bool(props, S_ANIM_SMOOTH, obs_module_text("AnimSmooth"));
+	obs_property_set_long_description(obs_properties_get(props, S_ANIM_SMOOTH), obs_module_text("AnimSmooth.Help"));
+	obs_properties_add_bool(props, S_GPU_STATS, obs_module_text("GpuStats"));
+	obs_property_set_long_description(obs_properties_get(props, S_GPU_STATS), obs_module_text("GpuStats.Help"));
 	return props;
 }
 
@@ -734,6 +1012,10 @@ static void lg_defaults(obs_data_t *settings)
 	obs_data_set_default_double(settings, S_SHADOW_SIZE, 24.0);
 	obs_data_set_default_double(settings, S_ADAPT, 0.0);
 	obs_data_set_default_double(settings, S_CONTENT, 0.0);
+	// Lo de siempre por defecto: las mejoras se encienden para comparar
+	obs_data_set_default_bool(settings, S_ANIM_SMOOTH, false);
+	obs_data_set_default_int(settings, S_BLUR_MODE, 0);
+	obs_data_set_default_bool(settings, S_GPU_STATS, false);
 }
 
 struct obs_source_info live_glass_filter = {

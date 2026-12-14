@@ -58,7 +58,7 @@ Las distancias van en píxeles de la escena, así el vidrio se ve igual aunque e
 
 Con la [plantilla oficial de plugins de OBS](https://github.com/obsproject/obs-plugintemplate): `cmake --preset windows-x64` y `cmake --build build_x64 --config RelWithDebInfo`. El código está en `src/` y el shader en `data/effects/live-glass.effect`.
 
-`tools/test_glass.py` prueba el filtro contra un OBS abierto (obs-websocket 5): arma su propia escena de prueba y comprueba que con el vidrio en neutro se vea el fondo exacto, también con la fuente movida, escalada, rotada y recortada.
+`tools/test_glass.py` prueba el filtro contra un OBS abierto (obs-websocket 5): arma su propia escena de prueba y comprueba que con el vidrio en neutro se vea el fondo exacto, también con la fuente movida, escalada, rotada y recortada. `tools/test_pyramid.py` compara los dos tipos de desenfoque contra una gaussiana ideal, revisa que el radio cambie sin escalones y que "Velocidades sin saltos" no brinque al mover una velocidad. Con `OBS_CONFIG_DIR` apuntan a la carpeta obs-studio de otro OBS (por ejemplo uno portátil).
 
 ## macOS y Linux
 
@@ -131,7 +131,7 @@ Distances are in scene pixels, so the glass looks the same even if you scale the
 
 With the official [OBS plugin template](https://github.com/obsproject/obs-plugintemplate): `cmake --preset windows-x64` and `cmake --build build_x64 --config RelWithDebInfo`. The code is in `src/` and the shader in `data/effects/live-glass.effect`.
 
-`tools/test_glass.py` tests the filter against a running OBS (obs-websocket 5): it builds its own test scene and checks that with the glass set to neutral the exact background shows, also with the source moved, scaled, rotated and cropped.
+`tools/test_glass.py` tests the filter against a running OBS (obs-websocket 5): it builds its own test scene and checks that with the glass set to neutral the exact background shows, also with the source moved, scaled, rotated and cropped. `tools/test_pyramid.py` compares both blur types against an ideal Gaussian, checks that the radius changes without steps and that "Speeds without jumps" does not jump when a speed moves. `OBS_CONFIG_DIR` points them at another OBS's obs-studio folder (a portable one, for example).
 
 ### macOS and Linux
 
