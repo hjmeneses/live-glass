@@ -1,0 +1,16 @@
+{
+  "display_name": "Live Glass",
+  "id": "com.github.hjmeneses.live-glass",
+  "version": "@PLUGIN_VERSION@",
+  "authors": ["hjmeneses"],
+  "name": "live-glass",
+  "description": "OBS filter that turns any source into liquid glass refracting the scene beneath it",
+  "os_arch": "windows-x64, macos, ubuntu-x86_64",
+  "urls": {
+    "repository": "https://github.com/hjmeneses/live-glass",
+    "website": "https://github.com/hjmeneses/live-glass",
+    "support": "https://github.com/hjmeneses/live-glass/issues"
+  },
+  "has_banner": false,
+  "has_icon": false
+}
