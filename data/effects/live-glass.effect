@@ -62,6 +62,9 @@ uniform float liquid_wave;
 uniform float liquid_speed;
 uniform bool smooth_bevel;
 uniform float rim_line;
+uniform float edge_absorption = 0.0;  // menisco: oscurece la orilla, más del lado en sombra
+uniform float tint_keep_luma = 0.0;   // 1: el tinte cromático cambia el tono sin oscurecer
+uniform float rim_env = 0.0;          // 0 filo blanco, 1 filo del color de la escena que lo rodea
 uniform float shadow_opacity;
 uniform float shadow_size;
 uniform float adapt_bg;
@@ -372,7 +375,18 @@ float4 PSGlass(VertData v_in) : TARGET
 		tc = lerp(tint_color, tint_color2, saturate(g));
 	}
 	float tint_k = tint_amount * tc.a * (1.0 - tint_edge * edge);
-	col = lerp(col, tc.rgb, tint_k);
+	if (tint_keep_luma > 0.5) {
+		// Tinte que conserva el brillo (liquid_glass_widgets, MIT, Sebastian Degenaar): en un color
+		// saturado mueve el tono y deja el brillo del fondo, sin el lodo que da la mezcla directa; en
+		// blanco, gris o negro sigue mezclando directo para que el blanco sí aclare como escarcha.
+		float l_bg = dot(col, float3(0.2126, 0.7152, 0.0722));
+		float l_tc = dot(tc.rgb, float3(0.2126, 0.7152, 0.0722));
+		float3 shifted = saturate(tc.rgb + (l_bg - l_tc));
+		float chroma = max(max(tc.r, tc.g), tc.b) - min(min(tc.r, tc.g), tc.b);
+		col = lerp(lerp(col, tc.rgb, tint_k), lerp(col, shifted, tint_k), saturate(chroma * 8.0));
+	} else {
+		col = lerp(col, tc.rgb, tint_k);
+	}
 
 	// Adaptar al fondo: el brillo de la escena alrededor (el fondo reducido a 1/64, con filtro lineal)
 	// decide si el vidrio se oscurece (fondo claro) o se aclara (fondo oscuro), para que lo que va
@@ -391,10 +405,36 @@ float4 PSGlass(VertData v_in) : TARGET
 	// Brillo especular según la luz
 	float ang = radians(light_angle + light_turn);
 	float2 L = float2(cos(ang), -sin(ang));
+
+	// Menisco (Beer-Lambert): la orilla de un vidrio curvo es más gruesa y absorbe más luz. Perfil de
+	// hemisferio, más oscuro del lado en sombra (1.4) que del iluminado (0.6), donde el brillo lo tapa.
+	// Va antes de los brillos para que el filo de luz quede encima del borde oscuro, como en iOS 26.
+	// Técnica de liquid_glass_widgets (MIT, Sebastian Degenaar).
+	if (edge_absorption > 0.001 && edge > 0.0) {
+		float r_in = 1.0 - edge;
+		float lens_th = sqrt(saturate(1.0 - r_in * r_in));
+		float dir_scale = lerp(1.4, 0.6, dot(n, L) * 0.5 + 0.5);
+		// 0.35: con el slider en 1 la orilla en sombra pierde a lo mucho la mitad del brillo
+		// (1.4 × 0.35); sin la escala satura a negro y se ve como un marco.
+		col *= 1.0 - lens_th * edge_absorption * dir_scale * 0.35;
+	}
+	// Color del filo: el canto de un vidrio real refleja lo que tiene alrededor (un botón naranja junto
+	// a él lo dora). Se lee la escena desenfocada un poco afuera de la orilla, siguiendo la normal, y
+	// se lleva a brillo pleno conservando el tono. Sobre un fondo oscuro no hay luz que reflejar y el
+	// filo vuelve a blanco. Solo se calcula cerca de la orilla, que es donde hay brillo.
+	float3 rim_tint = float3(1.0, 1.0, 1.0);
+	if (rim_env > 0.001 && edge > 0.2) {
+		float R_env = max(bezel * px_scale, 8.0 * px_scale);
+		float3 env = sceneBlur(pos + n * (R_env * 1.5), R_env * 2.0, 0.0, 0.5);
+		float peak = max(max(env.r, env.g), env.b);
+		float3 hue = env / max(peak, 0.0001);
+		rim_tint = lerp(float3(1.0, 1.0, 1.0), lerp(float3(1.0, 1.0, 1.0), hue, saturate(peak * 4.0)), rim_env);
+	}
+
 	float facing = max(dot(n, L), 0.0) + back_light * max(dot(n, -L), 0.0);
 	float rim = pow(edge, 4.0) * facing;
 	float edge_glint = smoothstep(0.85, 1.0, edge);
-	col += highlight * (rim * 0.45 + edge_glint * 0.2 * (back_light + facing));
+	col += rim_tint * (highlight * (rim * 0.45 + edge_glint * 0.2 * (back_light + facing)));
 
 	// Filo de luz: una línea nítida en la orilla y un brillo suave que entra unos píxeles, como el
 	// canto del vidrio de macOS 26. Más fuerte en los cantos de frente a la luz y en el opuesto
@@ -406,7 +446,7 @@ float4 PSGlass(VertData v_in) : TARGET
 		float rim_k = 0.8 * exp(-d / 0.55) + 0.16 * soft * soft * soft;
 		float a = dot(n, L);
 		float side = 0.04 + 0.85 * max(a, 0.0) * max(a, 0.0) + max(-a, 0.0) * max(-a, 0.0);
-		col += rim_line * 0.85 * rim_k * side;
+		col += rim_tint * (rim_line * 0.85 * rim_k * side);
 	}
 
 	// Contenido encima: los colores de la propia fuente en modo trama (screen). El negro no aporta
