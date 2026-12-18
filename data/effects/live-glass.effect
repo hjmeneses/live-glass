@@ -414,7 +414,9 @@ float4 PSGlass(VertData v_in) : TARGET
 		float r_in = 1.0 - edge;
 		float lens_th = sqrt(saturate(1.0 - r_in * r_in));
 		float dir_scale = lerp(1.4, 0.6, dot(n, L) * 0.5 + 0.5);
-		col *= max(0.0, 1.0 - lens_th * edge_absorption * dir_scale);
+		// 0.35: con el slider en 1 la orilla en sombra pierde a lo mucho la mitad del brillo
+		// (1.4 × 0.35); sin la escala satura a negro y se ve como un marco.
+		col *= 1.0 - lens_th * edge_absorption * dir_scale * 0.35;
 	}
 	// Color del filo: el canto de un vidrio real refleja lo que tiene alrededor (un botón naranja junto
 	// a él lo dora). Se lee la escena desenfocada un poco afuera de la orilla, siguiendo la normal, y
