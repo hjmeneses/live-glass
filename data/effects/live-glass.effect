@@ -64,6 +64,7 @@ uniform bool smooth_bevel;
 uniform float rim_line;
 uniform float edge_absorption = 0.0;  // menisco: oscurece la orilla, más del lado en sombra
 uniform float tint_keep_luma = 0.0;   // 1: el tinte cromático cambia el tono sin oscurecer
+uniform float rim_env = 0.0;          // 0 filo blanco, 1 filo del color de la escena que lo rodea
 uniform float shadow_opacity;
 uniform float shadow_size;
 uniform float adapt_bg;
@@ -415,10 +416,23 @@ float4 PSGlass(VertData v_in) : TARGET
 		float dir_scale = lerp(1.4, 0.6, dot(n, L) * 0.5 + 0.5);
 		col *= max(0.0, 1.0 - lens_th * edge_absorption * dir_scale);
 	}
+	// Color del filo: el canto de un vidrio real refleja lo que tiene alrededor (un botón naranja junto
+	// a él lo dora). Se lee la escena desenfocada un poco afuera de la orilla, siguiendo la normal, y
+	// se lleva a brillo pleno conservando el tono. Sobre un fondo oscuro no hay luz que reflejar y el
+	// filo vuelve a blanco. Solo se calcula cerca de la orilla, que es donde hay brillo.
+	float3 rim_tint = float3(1.0, 1.0, 1.0);
+	if (rim_env > 0.001 && edge > 0.2) {
+		float R_env = max(bezel * px_scale, 8.0 * px_scale);
+		float3 env = sceneBlur(pos + n * (R_env * 1.5), R_env * 2.0, 0.0, 0.5);
+		float peak = max(max(env.r, env.g), env.b);
+		float3 hue = env / max(peak, 0.0001);
+		rim_tint = lerp(float3(1.0, 1.0, 1.0), lerp(float3(1.0, 1.0, 1.0), hue, saturate(peak * 4.0)), rim_env);
+	}
+
 	float facing = max(dot(n, L), 0.0) + back_light * max(dot(n, -L), 0.0);
 	float rim = pow(edge, 4.0) * facing;
 	float edge_glint = smoothstep(0.85, 1.0, edge);
-	col += highlight * (rim * 0.45 + edge_glint * 0.2 * (back_light + facing));
+	col += rim_tint * (highlight * (rim * 0.45 + edge_glint * 0.2 * (back_light + facing)));
 
 	// Filo de luz: una línea nítida en la orilla y un brillo suave que entra unos píxeles, como el
 	// canto del vidrio de macOS 26. Más fuerte en los cantos de frente a la luz y en el opuesto
@@ -430,7 +444,7 @@ float4 PSGlass(VertData v_in) : TARGET
 		float rim_k = 0.8 * exp(-d / 0.55) + 0.16 * soft * soft * soft;
 		float a = dot(n, L);
 		float side = 0.04 + 0.85 * max(a, 0.0) * max(a, 0.0) + max(-a, 0.0) * max(-a, 0.0);
-		col += rim_line * 0.85 * rim_k * side;
+		col += rim_tint * (rim_line * 0.85 * rim_k * side);
 	}
 
 	// Contenido encima: los colores de la propia fuente en modo trama (screen). El negro no aporta

@@ -62,6 +62,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define S_RIM_LINE "rim_line"
 #define S_MENISCUS "edge_absorption"
 #define S_TINT_LUMA "tint_keep_luma"
+#define S_RIM_ENV "rim_env"
 #define S_SHADOW "shadow_opacity"
 #define S_SHADOW_SIZE "shadow_size"
 #define S_ADAPT "adapt_bg"
@@ -112,7 +113,7 @@ struct live_glass {
 	float bezel_profile, frost, wave, wave_speed;
 	bool smooth_bevel;
 	float rim_line, shadow, shadow_size, adapt, content;
-	float meniscus;
+	float meniscus, rim_env;
 	bool tint_luma;
 	uint32_t margin; // px de la fuente que se agregan alrededor para la sombra
 
@@ -289,6 +290,7 @@ static void lg_update(void *data, obs_data_t *settings)
 	lg->smooth_bevel = obs_data_get_bool(settings, S_SMOOTH_BEVEL);
 	lg->rim_line = (float)obs_data_get_double(settings, S_RIM_LINE);
 	lg->meniscus = (float)obs_data_get_double(settings, S_MENISCUS);
+	lg->rim_env = (float)obs_data_get_double(settings, S_RIM_ENV);
 	lg->tint_luma = obs_data_get_bool(settings, S_TINT_LUMA);
 	lg->shadow = (float)obs_data_get_double(settings, S_SHADOW);
 	lg->shadow_size = (float)obs_data_get_double(settings, S_SHADOW_SIZE);
@@ -838,6 +840,7 @@ static void lg_render(void *data, gs_effect_t *unused)
 	set_float(e, "margin", (float)mg);
 	set_float(e, "rim_line", lg->rim_line);
 	set_float(e, "edge_absorption", lg->meniscus);
+	set_float(e, "rim_env", lg->rim_env);
 	set_float(e, "tint_keep_luma", lg->tint_luma ? 1.0f : 0.0f);
 	set_float(e, "shadow_opacity", lg->shadow);
 	set_float(e, "shadow_size", lg->shadow_size);
@@ -972,6 +975,8 @@ static obs_properties_t *lg_properties(void *data)
 	slider(props, S_LIGHT_SPEED, "LightSpeed", -180.0, 180.0, 1.0);
 	slider(props, S_BACK_LIGHT, "BackLight", 0.0, 1.0, 0.01);
 	slider(props, S_RIM_LINE, "RimLine", 0.0, 1.0, 0.01);
+	slider(props, S_RIM_ENV, "RimEnv", 0.0, 1.0, 0.01);
+	obs_property_set_long_description(obs_properties_get(props, S_RIM_ENV), obs_module_text("RimEnv.Help"));
 	slider(props, S_MENISCUS, "Meniscus", 0.0, 1.0, 0.01);
 	obs_property_set_long_description(obs_properties_get(props, S_MENISCUS), obs_module_text("Meniscus.Help"));
 	slider(props, S_BEZEL_PROFILE, "BezelProfile", 0.0, 2.0, 0.01);
@@ -1021,6 +1026,7 @@ static void lg_defaults(obs_data_t *settings)
 	obs_data_set_default_bool(settings, S_SMOOTH_BEVEL, true);
 	obs_data_set_default_double(settings, S_RIM_LINE, 0.0);
 	obs_data_set_default_double(settings, S_MENISCUS, 0.0);
+	obs_data_set_default_double(settings, S_RIM_ENV, 0.0);
 	obs_data_set_default_bool(settings, S_TINT_LUMA, false);
 	obs_data_set_default_double(settings, S_SHADOW, 0.0);
 	obs_data_set_default_double(settings, S_SHADOW_SIZE, 24.0);
