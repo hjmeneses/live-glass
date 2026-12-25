@@ -33,6 +33,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <util/darray.h>
 #include <plugin-support.h>
 
+#include "canvas-color.h"
+
 #define S_SCENE "scene"
 #define S_BLUR "blur_radius"
 #define S_BEZEL "bezel"
@@ -89,6 +91,7 @@ struct live_glass {
 	gs_texrender_t *background;
 	gs_texrender_t *small[2]; // fondo reducido 1/8 y 1/64 para Adaptar al fondo
 	gs_texrender_t *item_tex; // un elemento con textura (recorte, fusión, escena anidada) en la captura
+	gs_texrender_t *out;      // solo con lienzo de 10 bits (canvas-color.h)
 	bool capturing;
 
 	// Dónde está la fuente. Se busca en video_tick y solo se guarda lo necesario para dibujar:
@@ -371,6 +374,7 @@ static void lg_destroy(void *data)
 	gs_texrender_destroy(lg->small[0]);
 	gs_texrender_destroy(lg->small[1]);
 	gs_texrender_destroy(lg->item_tex);
+	gs_texrender_destroy(lg->out);
 	for (int i = 0; i < PYR_LEVELS; i++) {
 		gs_texrender_destroy(lg->pyr_down[i]);
 		gs_texrender_destroy(lg->pyr_up[i]);
@@ -891,12 +895,15 @@ static void lg_render(void *data, gs_effect_t *unused)
 	set_float(e, "liquid_speed", lg->wave_speed);
 	gs_effect_set_bool(gs_effect_get_param_by_name(e, "smooth_bevel"), lg->smooth_bevel);
 
+	const bool converted = canvas_begin(&lg->out, w + 2 * mg, h + 2 * mg);
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 	probe_begin(lg, &lg->probe_glass);
 	obs_source_process_filter_end(lg->context, e, w + 2 * mg, h + 2 * mg);
 	probe_end(lg, &lg->probe_glass);
 	gs_blend_state_pop();
+	if (converted)
+		canvas_end(lg->out);
 }
 
 // ---------------------------------------------------------------------------------- propiedades
