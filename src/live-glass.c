@@ -72,8 +72,12 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #define S_ANIM_SMOOTH "anim_smooth"
 #define S_BLUR_MODE "blur_mode"
 #define S_GPU_STATS "gpu_stats"
+#define S_FUSE "fused_glass"
+#define S_FUSE_DISTANCE "fuse_distance"
+#define S_FUSE_COLOR "fuse_color"
 
 #define PYR_LEVELS 6
+#define FUSE_LEVELS 6
 #define TWO_PI 6.283185307179586
 
 // Costo en GPU de una parte del dibujo: una medición a la vez, leída cuando la GPU la termina
@@ -134,9 +138,18 @@ struct live_glass {
 	float pyr_mix;
 	bool has_pyr;
 
+	// Vidrio fundido: la forma se arma una vez por cuadro, al dibujar la fuente por primera vez
+	bool fuse;
+	float fuse_distance, fuse_color;
+	gs_texrender_t *fuse_seed, *fuse_down[FUSE_LEVELS], *fuse_blur[5][2], *fuse_mid, *fuse_cut;
+	gs_texture_t *fuse_tint, *fuse_field; // resultados, dueños: fuse_blur
+	struct vec2 fuse_pad, fuse_dims;      // px de la fuente
+	float fuse_field_sigma;               // px de la fuente
+	bool fuse_done, has_fuse;             // ya se intentó en este cuadro; salió bien
+
 	// Medición opcional del costo en GPU, al log cada 5 s
 	bool gpu_stats;
-	struct gpu_probe probe_glass, probe_pyr;
+	struct gpu_probe probe_glass, probe_pyr, probe_fuse;
 	float stats_timer;
 };
 
@@ -306,6 +319,9 @@ static void lg_update(void *data, obs_data_t *settings)
 	lg->anim_smooth = obs_data_get_bool(settings, S_ANIM_SMOOTH);
 	lg->blur_mode = (int)obs_data_get_int(settings, S_BLUR_MODE);
 	lg->gpu_stats = obs_data_get_bool(settings, S_GPU_STATS);
+	lg->fuse = obs_data_get_bool(settings, S_FUSE);
+	lg->fuse_distance = (float)obs_data_get_double(settings, S_FUSE_DISTANCE);
+	lg->fuse_color = (float)obs_data_get_double(settings, S_FUSE_COLOR);
 }
 
 static uint32_t lg_get_width(void *data)
@@ -350,8 +366,16 @@ static void *lg_create(obs_data_t *settings, obs_source_t *source)
 		lg->pyr_down[i] = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
 		lg->pyr_up[i] = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
 	}
-	struct gpu_probe *probes[] = {&lg->probe_glass, &lg->probe_pyr};
-	for (int i = 0; i < 2; i++) {
+	// Las del vidrio fundido no reservan memoria de video hasta que se usan
+	lg->fuse_seed = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
+	lg->fuse_mid = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
+	lg->fuse_cut = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
+	for (int i = 0; i < FUSE_LEVELS; i++)
+		lg->fuse_down[i] = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
+	for (int i = 0; i < 10; i++)
+		lg->fuse_blur[i / 2][i % 2] = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
+	struct gpu_probe *probes[] = {&lg->probe_glass, &lg->probe_pyr, &lg->probe_fuse};
+	for (int i = 0; i < 3; i++) {
 		probes[i]->range = gs_timer_range_create();
 		probes[i]->timer = gs_timer_create();
 	}
@@ -379,8 +403,15 @@ static void lg_destroy(void *data)
 		gs_texrender_destroy(lg->pyr_down[i]);
 		gs_texrender_destroy(lg->pyr_up[i]);
 	}
-	struct gpu_probe *probes[] = {&lg->probe_glass, &lg->probe_pyr};
-	for (int i = 0; i < 2; i++) {
+	gs_texrender_destroy(lg->fuse_seed);
+	gs_texrender_destroy(lg->fuse_mid);
+	gs_texrender_destroy(lg->fuse_cut);
+	for (int i = 0; i < FUSE_LEVELS; i++)
+		gs_texrender_destroy(lg->fuse_down[i]);
+	for (int i = 0; i < 10; i++)
+		gs_texrender_destroy(lg->fuse_blur[i / 2][i % 2]);
+	struct gpu_probe *probes[] = {&lg->probe_glass, &lg->probe_pyr, &lg->probe_fuse};
+	for (int i = 0; i < 3; i++) {
 		gs_timer_destroy(probes[i]->timer);
 		gs_timer_range_destroy(probes[i]->range);
 	}
@@ -543,6 +574,141 @@ static void build_pyramid(struct live_glass *lg)
 	lg->has_pyr = true;
 }
 
+// --------------------------------------------------------------------------- vidrio fundido
+
+// Cuántas veces se reduce a la mitad antes de una gaussiana de sigma px, para que su sigma quede en
+// 4 texels o menos (lo que cubre la técnica FuseBlur)
+static int fuse_levels(double sigma)
+{
+	int n = 0;
+	while (sigma > 4.0 && n < FUSE_LEVELS) {
+		sigma *= 0.5;
+		n++;
+	}
+	return n;
+}
+
+// Reduce src (w x h) a la mitad n veces en lg->fuse_down
+static bool fuse_reduce(struct live_glass *lg, gs_texture_t *src, uint32_t w, uint32_t h, int n)
+{
+	gs_effect_t *e = lg->effect;
+	set_vec2_param(e, "src_offset", 0.0f, 0.0f);
+	set_vec2_param(e, "src_scale", 1.0f, 1.0f);
+	for (int k = 0; k < n; k++) {
+		gs_effect_set_texture(gs_effect_get_param_by_name(e, "image"), src);
+		set_vec2_param(e, "src_texel", 1.0f / (float)(w >> k), 1.0f / (float)(h >> k));
+		src = pyr_pass(lg, lg->fuse_down[k], "PyrDown", w >> (k + 1), h >> (k + 1));
+		if (!src)
+			return false;
+	}
+	return true;
+}
+
+// Gaussiana de sigma px. Con n > 0 parte del nivel n - 1 de lg->fuse_down, que ya trae parte del
+// difuminado: cada reducción suma 1.75 texels² de varianza, y se descuenta.
+static gs_texture_t *fuse_gauss(struct live_glass *lg, gs_texture_t *src, uint32_t w, uint32_t h, double sigma,
+				gs_texrender_t *tr[2])
+{
+	gs_effect_t *e = lg->effect;
+	const int n = fuse_levels(sigma);
+	const double unit = (double)(1 << n);
+	const double var = sigma * sigma / (unit * unit) - 1.75 / 3.0 * (1.0 - 1.0 / (unit * unit));
+	gs_texture_t *cur = n ? gs_texrender_get_texture(lg->fuse_down[n - 1]) : src;
+	w >>= n;
+	h >>= n;
+	gs_effect_set_float(gs_effect_get_param_by_name(e, "fuse_sigma"), (float)fmin(sqrt(fmax(var, 0.01)), 4.0));
+	for (int pass = 0; pass < 2 && cur; pass++) {
+		gs_effect_set_texture(gs_effect_get_param_by_name(e, "image"), cur);
+		set_vec2_param(e, "src_texel", pass ? 0.0f : 1.0f / (float)w, pass ? 1.0f / (float)h : 0.0f);
+		cur = pyr_pass(lg, tr[pass], "FuseBlur", w, h);
+	}
+	return cur;
+}
+
+// Arma la forma fundida. Difuminar la forma y cortarla a la mitad une lo que está cerca: entre dos
+// orillas rectas, un hueco se cierra si mide menos de 1.35 sigmas. A esa unión se le suma la forma
+// original y todo se suaviza una vez más, para que cuellos y esquinas queden igual de redondos. La
+// forma ya cortada se difumina a la escala del bisel, y de ahí salen la altura y la normal.
+//
+// Se llama entre process_filter_begin y process_filter_end: la primera pasada lee la fuente que OBS ya
+// dibujó, sin dibujarla otra vez.
+static void build_fused(struct live_glass *lg, uint32_t w, uint32_t h, float px_scale)
+{
+	gs_effect_t *e = lg->effect;
+	const double wide = fmin(fmax(lg->fuse_distance * px_scale / 1.35, 0.8), 256.0);
+	const double soft = fmax(wide * 0.35, 0.7);
+	const double field = fmin(fmax(lg->bezel * px_scale * 0.5, 1.0), 256.0);
+
+	// Región: la fuente con un borde vacío y medidas que se dividen exactas entre los niveles
+	const int n_wide = fuse_levels(wide), n_field = fuse_levels(field);
+	const uint32_t unit = 1u << (n_wide > n_field ? n_wide : n_field);
+	const uint32_t pad = 2 * unit;
+	const uint32_t rw = (w + 2 * pad + unit - 1) / unit * unit, rh = (h + 2 * pad + unit - 1) / unit * unit;
+	vec2_set(&lg->fuse_pad, (float)pad, (float)pad);
+	vec2_set(&lg->fuse_dims, (float)rw, (float)rh);
+	gs_effect_set_vec2(gs_effect_get_param_by_name(e, "fuse_pad"), &lg->fuse_pad);
+	gs_effect_set_vec2(gs_effect_get_param_by_name(e, "fuse_dims"), &lg->fuse_dims);
+	set_vec2_param(e, "size", (float)w, (float)h);
+
+	gs_texrender_reset(lg->fuse_seed);
+	if (!gs_texrender_begin(lg->fuse_seed, rw, rh))
+		return;
+	gs_ortho(0.0f, (float)rw, 0.0f, (float)rh, -100.0f, 100.0f);
+	obs_source_process_filter_tech_end(lg->context, e, rw, rh, "FuseSeed");
+	gs_texrender_end(lg->fuse_seed);
+	gs_texture_t *seed = gs_texrender_get_texture(lg->fuse_seed);
+
+	if (!seed || !fuse_reduce(lg, seed, rw, rh, n_wide))
+		return;
+	gs_texture_t *a = fuse_gauss(lg, seed, rw, rh, wide, lg->fuse_blur[0]);
+	gs_texture_t *b = fuse_gauss(lg, seed, rw, rh, 0.7, lg->fuse_blur[1]);
+	if (!a || !b)
+		return;
+
+	gs_eparam_t *image = gs_effect_get_param_by_name(e, "image");
+	gs_eparam_t *fine = gs_effect_get_param_by_name(e, "fine");
+	gs_effect_set_texture(image, a);
+	gs_effect_set_texture(fine, b);
+	set_vec2_param(e, "src_texel", 1.0f / (float)gs_texture_get_width(a), 1.0f / (float)gs_texture_get_height(a));
+	gs_effect_set_float(gs_effect_get_param_by_name(e, "fuse_sigma"), (float)wide);
+	gs_texture_t *join = pyr_pass(lg, lg->fuse_mid, "FuseJoin", rw, rh);
+	if (!join || !fuse_reduce(lg, join, rw, rh, fuse_levels(soft)))
+		return;
+	gs_texture_t *s = fuse_gauss(lg, join, rw, rh, soft, lg->fuse_blur[2]);
+	if (!s)
+		return;
+
+	// Grosor local, para que los trazos delgados no se pierdan al suavizar
+	const float sx = 1.0f / (float)gs_texture_get_width(s), sy = 1.0f / (float)gs_texture_get_height(s);
+	gs_effect_set_texture(image, s);
+	gs_effect_set_texture(fine, join);
+	set_vec2_param(e, "src_texel", sx, sy);
+	gs_texture_t *weight = pyr_pass(lg, lg->fuse_cut, "FuseWeight", rw, rh);
+	if (!weight || !fuse_reduce(lg, weight, rw, rh, fuse_levels(soft)))
+		return;
+	weight = fuse_gauss(lg, weight, rw, rh, soft, lg->fuse_blur[3]);
+	if (!weight)
+		return;
+
+	gs_effect_set_texture(image, s);
+	gs_effect_set_texture(fine, b);
+	gs_effect_set_texture(gs_effect_get_param_by_name(e, "fuse_tint"), weight);
+	set_vec2_param(e, "src_texel", sx, sy);
+	gs_texture_t *mid = pyr_pass(lg, lg->fuse_mid, "FuseField", rw, rh);
+	if (!mid)
+		return;
+	gs_effect_set_texture(image, mid);
+	set_vec2_param(e, "src_texel", 1.0f / (float)rw, 1.0f / (float)rh);
+	gs_texture_t *cut = pyr_pass(lg, lg->fuse_cut, "FuseCut", rw, rh);
+	if (!cut || !fuse_reduce(lg, cut, rw, rh, n_field))
+		return;
+
+	lg->fuse_tint = a;
+	lg->fuse_field = fuse_gauss(lg, cut, rw, rh, field, lg->fuse_blur[4]);
+	lg->fuse_field_sigma = (float)field;
+	lg->has_fuse = lg->fuse_field != NULL;
+}
+
 // ------------------------------------------------------------------------------ costo en GPU
 
 static void probe_begin(struct live_glass *lg, struct gpu_probe *p)
@@ -585,6 +751,7 @@ static void log_gpu_stats(struct live_glass *lg, float seconds)
 	obs_enter_graphics();
 	probe_poll(&lg->probe_glass);
 	probe_poll(&lg->probe_pyr);
+	probe_poll(&lg->probe_fuse);
 	obs_leave_graphics();
 	lg->stats_timer += seconds;
 	if (lg->stats_timer < 5.0f)
@@ -596,8 +763,12 @@ static void log_gpu_stats(struct live_glass *lg, float seconds)
 		parent ? obs_source_get_name(parent) : "?", lg->blur_mode == 1 ? "pirámide" : "espiral",
 		lg->blur_radius, g->count ? g->sum_ms / g->count : 0.0, p->count ? p->sum_ms / p->count : 0.0, g->count,
 		p->count);
-	g->sum_ms = p->sum_ms = 0.0;
-	g->count = p->count = 0;
+	struct gpu_probe *f = &lg->probe_fuse;
+	if (f->count)
+		obs_log(LOG_INFO, "'%s': GPU, forma del vidrio fundido %.3f ms (%d mediciones)",
+			parent ? obs_source_get_name(parent) : "?", f->sum_ms / f->count, f->count);
+	g->sum_ms = p->sum_ms = f->sum_ms = 0.0;
+	g->count = p->count = f->count = 0;
 }
 
 // Parámetros de mezcla de cada modo de fusión de OBS (los de obs_blend_mode_params en obs-scene.c)
@@ -782,6 +953,7 @@ static void lg_tick(void *data, float seconds)
 {
 	struct live_glass *lg = data;
 	lg->elapsed += seconds;
+	lg->fuse_done = false;
 	// Fases acumuladas, cada una reducida a su periodo para no perder precisión en sesiones largas:
 	// 360° para los giros y 20π para la ondulación (sus senos van a 1, 0.9, 0.7 y 0.6 veces el tiempo)
 	lg->wave_phase = fmod(lg->wave_phase + (double)lg->wave_speed * seconds, 10.0 * TWO_PI);
@@ -832,6 +1004,31 @@ static void lg_render(void *data, gs_effect_t *unused)
 		return;
 
 	gs_effect_t *e = lg->effect;
+	if (lg->fuse && !lg->fuse_done) {
+		lg->fuse_done = true;
+		lg->has_fuse = false;
+		probe_begin(lg, &lg->probe_fuse);
+		gs_blend_state_push();
+		gs_reset_blend_state();
+		gs_enable_blending(false);
+		build_fused(lg, w, h, px_scale);
+		gs_blend_state_pop();
+		probe_end(lg, &lg->probe_fuse);
+	}
+	const bool fused = lg->fuse && lg->has_fuse;
+	set_float(e, "fused", fused ? 1.0f : 0.0f);
+	gs_effect_set_texture(gs_effect_get_param_by_name(e, "fuse_shape"),
+			      fused ? gs_texrender_get_texture(lg->fuse_cut) : NULL);
+	gs_effect_set_texture(gs_effect_get_param_by_name(e, "fuse_field"), fused ? lg->fuse_field : NULL);
+	gs_effect_set_texture(gs_effect_get_param_by_name(e, "fuse_tint"), fused ? lg->fuse_tint : NULL);
+	if (fused) {
+		gs_effect_set_vec2(gs_effect_get_param_by_name(e, "fuse_pad"), &lg->fuse_pad);
+		gs_effect_set_vec2(gs_effect_get_param_by_name(e, "fuse_dims"), &lg->fuse_dims);
+		set_vec2_param(e, "fuse_texel", 1.0f / (float)gs_texture_get_width(lg->fuse_field),
+			       1.0f / (float)gs_texture_get_height(lg->fuse_field));
+		set_float(e, "fuse_sigma", lg->fuse_field_sigma);
+		set_float(e, "fuse_color", lg->fuse_color);
+	}
 	gs_effect_set_texture(gs_effect_get_param_by_name(e, "bg"), gs_texrender_get_texture(lg->background));
 	gs_effect_set_texture(gs_effect_get_param_by_name(e, "bg_small"), gs_texrender_get_texture(lg->small[1]));
 	gs_effect_set_matrix4(gs_effect_get_param_by_name(e, "local_to_scene"), &m);
@@ -936,6 +1133,17 @@ static bool tint_mode_modified(obs_properties_t *props, obs_property_t *p, obs_d
 	return true;
 }
 
+// Con el vidrio fundido aparecen sus controles y se esconde Bisel suave, que no usa
+static bool fuse_modified(obs_properties_t *props, obs_property_t *p, obs_data_t *settings)
+{
+	UNUSED_PARAMETER(p);
+	const bool on = obs_data_get_bool(settings, S_FUSE);
+	obs_property_set_visible(obs_properties_get(props, S_FUSE_DISTANCE), on);
+	obs_property_set_visible(obs_properties_get(props, S_FUSE_COLOR), on);
+	obs_property_set_visible(obs_properties_get(props, S_SMOOTH_BEVEL), !on);
+	return true;
+}
+
 static obs_properties_t *lg_properties(void *data)
 {
 	UNUSED_PARAMETER(data);
@@ -991,6 +1199,14 @@ static obs_properties_t *lg_properties(void *data)
 	slider(props, S_WAVE, "Wave", 0.0, 30.0, 0.5);
 	slider(props, S_WAVE_SPEED, "WaveSpeed", 0.0, 10.0, 0.1);
 	obs_properties_add_bool(props, S_SMOOTH_BEVEL, obs_module_text("SmoothBevel"));
+	obs_property_t *fuse = obs_properties_add_bool(props, S_FUSE, obs_module_text("FusedGlass"));
+	obs_property_set_long_description(fuse, obs_module_text("FusedGlass.Help"));
+	obs_property_set_modified_callback(fuse, fuse_modified);
+	slider(props, S_FUSE_DISTANCE, "FuseDistance", 1.0, 120.0, 0.5);
+	obs_property_set_long_description(obs_properties_get(props, S_FUSE_DISTANCE),
+					  obs_module_text("FuseDistance.Help"));
+	slider(props, S_FUSE_COLOR, "FuseColor", 0.0, 1.0, 0.01);
+	obs_property_set_long_description(obs_properties_get(props, S_FUSE_COLOR), obs_module_text("FuseColor.Help"));
 	slider(props, S_SHADOW, "Shadow", 0.0, 1.0, 0.01);
 	slider(props, S_SHADOW_SIZE, "ShadowSize", 1.0, 120.0, 0.5);
 	obs_property_set_long_description(obs_properties_get(props, S_SHADOW), obs_module_text("Shadow.Help"));
@@ -1043,6 +1259,9 @@ static void lg_defaults(obs_data_t *settings)
 	obs_data_set_default_bool(settings, S_ANIM_SMOOTH, false);
 	obs_data_set_default_int(settings, S_BLUR_MODE, 0);
 	obs_data_set_default_bool(settings, S_GPU_STATS, false);
+	obs_data_set_default_bool(settings, S_FUSE, false);
+	obs_data_set_default_double(settings, S_FUSE_DISTANCE, 20.0);
+	obs_data_set_default_double(settings, S_FUSE_COLOR, 0.0);
 }
 
 struct obs_source_info live_glass_filter = {
