@@ -52,7 +52,7 @@ Las distancias van en píxeles de la escena, así el vidrio se ve igual aunque e
 | Ondulación líquida / Velocidad | Deformación animada |
 | Bisel suave | Sin facetas en formas curvas, a cambio de más lecturas |
 | Vidrio fundido | Funde las partes cercanas de la fuente, como gotas que se juntan. Usa su propio bisel, así que esconde **Bisel suave** |
-| Distancia de fusión | El hueco más grande que se cierra entre dos orillas rectas; entre curvas hace falta un poco más |
+| Distancia de fusión | El hueco más grande que se cierra entre dos orillas rectas, en cualquier dirección; entre curvas hace falta un poco más |
 | Fundir colores | El vidrio toma los colores de la propia fuente, y donde dos partes se unen se mezclan |
 | Sombra / Tamaño de la sombra | Sombra suave debajo del vidrio. Para dibujarla la fuente crece 1.3 × el tamaño por cada lado: alineada al centro no se mueve; arriba a la izquierda se corre ese margen |
 | Contenido encima | Pone los colores de la propia fuente sobre el vidrio en modo trama (el negro no aporta, lo claro queda encima). Con el filtro Notch de [Schnusky Notch](https://github.com/hjmeneses/schnusky-notch) antes de este, la isla es vidrio con su contenido; con **Adaptar al fondo** el texto blanco se lee también sobre fondos claros |
@@ -65,6 +65,8 @@ Con **Vidrio fundido**, las partes cercanas de la fuente se unen con un cuello e
 
 - Los huecos chicos se cierran (el de una «e», por ejemplo) y las esquinas se redondean: sube la distancia poco a poco.
 - Los trazos muy delgados conservan su forma y casi no se funden. Luce más con letras gruesas y figuras.
+- Con una distancia mucho mayor que las propias partes, estas se vuelven a separar: en un texto, empieza con el tamaño del hueco entre las letras.
+- Las fuentes semitransparentes se funden igual que las opacas y el vidrio conserva su opacidad.
 - La forma se arma una vez por cuadro en varias pasadas de GPU; **Medir costo en GPU** anota cuánto tarda.
 
 La idea de sacar el contorno y el bisel de la silueta difuminada es de [Plasma UI](https://github.com/CruxGarden/plasma-ui) (MIT, Crux Garden).
@@ -73,7 +75,7 @@ La idea de sacar el contorno y el bisel de la silueta difuminada es de [Plasma U
 
 Con la [plantilla oficial de plugins de OBS](https://github.com/obsproject/obs-plugintemplate): `cmake --preset windows-x64` y `cmake --build build_x64 --config RelWithDebInfo`. El código está en `src/` y el shader en `data/effects/live-glass.effect`.
 
-`tools/test_glass.py` prueba el filtro contra un OBS abierto (obs-websocket 5): arma su propia escena de prueba y comprueba que con el vidrio en neutro se vea el fondo exacto, también con la fuente movida, escalada, rotada y recortada. `tools/test_pyramid.py` compara los dos tipos de desenfoque contra una gaussiana ideal, revisa que el radio cambie sin escalones y que "Velocidades sin saltos" no brinque al mover una velocidad. `tools/test_fused.py` revisa el vidrio fundido: que cierre los huecos, no mueva las orillas rectas ni borre trazos delgados. Con `OBS_CONFIG_DIR` apuntan a la carpeta obs-studio de otro OBS (por ejemplo uno portátil).
+`tools/test_glass.py` prueba el filtro contra un OBS abierto (obs-websocket 5): arma su propia escena de prueba y comprueba que con el vidrio en neutro se vea el fondo exacto, también con la fuente movida, escalada, rotada y recortada. `tools/test_pyramid.py` compara los dos tipos de desenfoque contra una gaussiana ideal, revisa que el radio cambie sin escalones y que "Velocidades sin saltos" no brinque al mover una velocidad. `tools/test_fused.py` revisa el vidrio fundido: que cierre los huecos en los dos sentidos, no mueva las orillas rectas, no borre trazos delgados y respete la transparencia. Con `OBS_CONFIG_DIR` apuntan a la carpeta obs-studio de otro OBS (por ejemplo uno portátil).
 
 ## macOS y Linux
 
@@ -140,7 +142,7 @@ Distances are in scene pixels, so the glass looks the same even if you scale the
 | Liquid wave / Wave speed | Animated distortion |
 | Smooth bevel | No facets on curved shapes, at the cost of more reads |
 | Fused glass | Melts nearby parts of the source together, like drops joining. It has its own bezel, so it hides **Smooth bevel** |
-| Fusing distance | The widest gap that closes between two straight edges; curved ones need a little more |
+| Fusing distance | The widest gap that closes between two straight edges, in any direction; curved ones need a little more |
 | Blend colors | The glass takes the source's own colors, and where two parts join they mix |
 | Shadow / Shadow size | Soft shadow under the glass. To draw it the source grows 1.3 × the size on each side: centered it stays put; aligned top-left it moves by that margin |
 | Content on top | Puts the source's own colors over the glass in screen mode (black adds nothing, light colors stay on top). With the Notch filter from [Schnusky Notch](https://github.com/hjmeneses/schnusky-notch) before this one, the island is glass with its content; with **Adapt to background** white text stays readable over light backgrounds too |
@@ -153,6 +155,8 @@ With **Fused glass**, nearby parts of the source join through a neck instead of 
 
 - Small holes close up (the one in an "e", for example) and corners get rounder: raise the distance little by little.
 - Very thin strokes keep their shape and barely fuse. It looks best with heavy letters and solid shapes.
+- With a distance much larger than the parts themselves, they come apart again: for text, start with the size of the gap between letters.
+- Semi-transparent sources fuse just like opaque ones, and the glass keeps their opacity.
 - The shape is built once per frame in several GPU passes; **Measure GPU cost** logs how long that takes.
 
 The idea of taking the outline and the bezel from the blurred silhouette comes from [Plasma UI](https://github.com/CruxGarden/plasma-ui) (MIT, Crux Garden).
@@ -161,7 +165,7 @@ The idea of taking the outline and the bezel from the blurred silhouette comes f
 
 With the official [OBS plugin template](https://github.com/obsproject/obs-plugintemplate): `cmake --preset windows-x64` and `cmake --build build_x64 --config RelWithDebInfo`. The code is in `src/` and the shader in `data/effects/live-glass.effect`.
 
-`tools/test_glass.py` tests the filter against a running OBS (obs-websocket 5): it builds its own test scene and checks that with the glass set to neutral the exact background shows, also with the source moved, scaled, rotated and cropped. `tools/test_pyramid.py` compares both blur types against an ideal Gaussian, checks that the radius changes without steps and that "Speeds without jumps" does not jump when a speed moves. `tools/test_fused.py` checks the fused glass: that it closes gaps, keeps straight edges in place and does not erase thin strokes. `OBS_CONFIG_DIR` points them at another OBS's obs-studio folder (a portable one, for example).
+`tools/test_glass.py` tests the filter against a running OBS (obs-websocket 5): it builds its own test scene and checks that with the glass set to neutral the exact background shows, also with the source moved, scaled, rotated and cropped. `tools/test_pyramid.py` compares both blur types against an ideal Gaussian, checks that the radius changes without steps and that "Speeds without jumps" does not jump when a speed moves. `tools/test_fused.py` checks the fused glass: that it closes gaps in both directions, keeps straight edges in place, does not erase thin strokes and respects transparency. `OBS_CONFIG_DIR` points them at another OBS's obs-studio folder (a portable one, for example).
 
 ### macOS and Linux
 

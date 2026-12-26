@@ -9,6 +9,9 @@ Usa la misma escena de prueba que test_glass.py (no toca las escenas del usuario
      fuente movida, escalada y girada.
   F5 colores: con «Fundir colores» cada bloque toma su color y en la unión sale la mezcla.
   F6 apagado: volver a apagar el modo deja la imagen igual que antes de encenderlo.
+  F7 en vertical: con la misma figura acostada, el hueco y la línea dan lo mismo que en F1 y F3.
+  F8 transparencia: la figura al 40 % da la misma silueta que opaca, y el vidrio sale al 40 %.
+  F9 letras: barras de 22 px separadas 14 px, como los trazos de un texto, se unen con distancia 30.
 
 Uso: python tools/test_fused.py [carpeta-de-capturas]
      OBS_CONFIG_DIR=<carpeta obs-studio> para un OBS portátil.
@@ -35,6 +38,15 @@ def make_shape(path, gap=20):
     im.save(path)
 
 
+def make_bars(path):
+    """Cinco barras de 22 x 240 separadas 14 px."""
+    im = Image.new("RGBA", (600, 400), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    for k in range(5):
+        d.rectangle([200 + 36 * k, 60, 221 + 36 * k, 299], fill=(255, 255, 255, 255))
+    im.save(path)
+
+
 def main():
     folder = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="live-glass-fused-")
     os.makedirs(folder, exist_ok=True)
@@ -51,7 +63,11 @@ def main():
     with Rig(o, folder) as r:
         path = os.path.join(folder, "bloques.png")
         make_shape(path)
-        o.call("SetInputSettings", inputName=SHAPE, inputSettings={"file": path.replace("\\", "/")})
+
+        def use(file):
+            o.call("SetInputSettings", inputName=SHAPE, inputSettings={"file": file.replace("\\", "/")})
+
+        use(path)
         X, Y = 400, 300
         r.place(x=X, y=Y)
         r.show(False)
@@ -110,6 +126,36 @@ def main():
         after = shot("f6", **dict(DEFAULTS, **OFF))
         e = float(np.abs(after - before).max())
         report("F6", e <= 1.0, f"apagado: diferencia máxima {e:.0f} (<=1)")
+
+        opaque = Image.open(path)
+        tall = os.path.join(folder, "bloques-vertical.png")
+        opaque.transpose(Image.Transpose.TRANSPOSE).save(tall)
+        use(tall)
+        near = cover("f7_10", fused_glass=True, fuse_distance=10.0)
+        far = cover("f7_40", fused_glass=True, fuse_distance=40.0)
+        a, b = near[Y + 300, X + 150], far[Y + 300, X + 150]
+        thin = float(far[Y + 100:Y + 500, X + 335:X + 370].sum(1).min())
+        report("F7", a < 0.05 and b > 0.95 and thin >= 4.0,
+               f"en vertical: hueco {a:.2f} con 10, {b:.2f} con 40; línea de 5 px: {thin:.1f} px (>=4)")
+
+        faint = os.path.join(folder, "bloques-40.png")
+        r8, g8, b8, a8 = opaque.split()
+        Image.merge("RGBA", (r8, g8, b8, a8.point(lambda v: round(v * 0.4)))).save(faint)
+        use(path)
+        full = cover("f8_opaca", fused_glass=True, fuse_distance=40.0)
+        use(faint)
+        part = cover("f8_40", fused_glass=True, fuse_distance=40.0)
+        inner = float(np.median(part[full > 0.95]))
+        moved = 100.0 * float(((full > 0.5) != (part > 0.2)).sum()) / float((full > 0.5).sum())
+        report("F8", abs(inner - 0.4) <= 0.03 and moved <= 1.0,
+               f"transparencia: vidrio al {100 * inner:.0f} % (40 ± 3), silueta distinta en {moved:.1f} % (<=1)")
+
+        bars = os.path.join(folder, "barras.png")
+        make_bars(bars)
+        use(bars)
+        c = cover("f9", fused_glass=True, fuse_distance=30.0)
+        low = float(min(c[Y + 180, X + 229 + 36 * k] for k in range(4)))
+        report("F9", low > 0.95, f"letras: cobertura mínima en los huecos {low:.2f} (>0.95)")
 
     print(f"\nCapturas en {folder}")
     print("Todo pasa" if ok else "HAY FALLAS")

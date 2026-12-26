@@ -37,10 +37,10 @@ uniform float2 src_offset = {0.0, 0.0};        // PyrDown: uv de origen = src_of
 uniform float2 src_scale = {1.0, 1.0};
 uniform float2 src_texel = {0.001, 0.001};         // texel de la textura de origen
 
-// Vidrio fundido: la forma se difumina y se vuelve a cortar a la mitad, así las partes cercanas se
-// unen con un cuello como gotas. Estas texturas cubren la caja de la fuente más un borde vacío.
+// Vidrio fundido: la forma se difumina y se vuelve a cortar, así las partes cercanas se unen con un
+// cuello como gotas. Estas texturas cubren la caja de la fuente más un borde vacío.
 uniform float fused = 0.0;                     // 1 = usa la forma fundida
-uniform texture2d fuse_shape;     // a: forma fundida; r: distancia a la orilla (px de la fuente)
+uniform texture2d fuse_shape;     // a: forma fundida; r: distancia a la orilla (px de la fuente); g: opacidad
 uniform texture2d fuse_field;     // la forma fundida difuminada: altura y normal del bisel
 uniform texture2d fuse_tint;      // colores de la fuente difuminados (premultiplicados)
 uniform float2 fuse_pad = {0.0, 0.0};          // borde vacío antes de la fuente (px de la fuente)
@@ -132,11 +132,13 @@ float2 fuseUV(float2 uv)
 	return (uv * size + fuse_pad) / fuse_dims;
 }
 
-// Cobertura final del vidrio: la de la fuente o la fundida
+// Cobertura final del vidrio: la de la fuente o la fundida con la opacidad de alrededor
 float coverAtLod(float2 uv)
 {
-	if (fused > 0.5)
-		return fuse_shape.SampleLevel(def_sampler, fuseUV(uv), 0.0).a * inside(uv);
+	if (fused > 0.5) {
+		float4 s = fuse_shape.SampleLevel(def_sampler, fuseUV(uv), 0.0);
+		return s.a * s.g * inside(uv);
+	}
 	return shapeAtLod(uv);
 }
 
@@ -302,12 +304,13 @@ float fieldAt(float2 uv)
 // cuellos y en el centro de los trazos delgados, donde la pendiente baja a 0.
 float4 bevelFused(float2 uv, float radius_px)
 {
+	// El paso de la derivada va con sigma y no con el texel, que se duplica al cambiar de nivel
 	float2 q = fuseUV(uv);
-	float2 e = fuse_texel;
+	float2 e = 0.35 * fuse_sigma / fuse_dims;
 	float h = fieldAt(q);
 	float2 g = float2(fieldAt(q + float2(e.x, 0.0)) - fieldAt(q - float2(e.x, 0.0)),
 			  fieldAt(q + float2(0.0, e.y)) - fieldAt(q - float2(0.0, e.y)));
-	g /= 2.0 * e * fuse_dims;
+	g /= 0.7 * fuse_sigma;
 	float len = length(g);
 	float2 n = -g / max(len, 0.000001);
 	// En una orilla recta la forma difuminada vale Phi(d / sigma): su inversa da la distancia y su
@@ -360,8 +363,8 @@ float4 PSGlass(VertData v_in) : TARGET
 	float2 uv = (pos - margin) / size;
 	float2 texel = 1.0 / size;
 	float cover = shapeAt(uv);
-	if (fused > 0.5)
-		cover = coverAtLod(uv);
+	if (fused > 0.5) // donde la propia fuente es más opaca que su alrededor, manda ella
+		cover = max(coverAtLod(uv), cover * fuse_shape.SampleLevel(def_sampler, fuseUV(uv), 0.0).a);
 
 	float shadow = 0.0;
 	if (shadow_opacity > 0.001 && cover < 0.999)
@@ -630,6 +633,36 @@ float4 PSFuseSeed(VertData v_in) : TARGET
 	return image.SampleLevel(def_sampler, uv, 0.0) * inside(uv);
 }
 
+// Para medir la opacidad de alrededor: r = alfa por el mayor alfa de los 8 vecinos, a = alfa. Difuminados
+// los dos, r / a es el promedio de la opacidad pesado por la propia fuente; tomar el mayor vecino evita
+// que el antialias de la orilla cuente como transparencia.
+float4 PSFuseMask(VertData v_in) : TARGET
+{
+	float a = image.SampleLevel(def_sampler, v_in.uv, 0.0).a;
+	float top = a;
+	for (int j = 0; j < 3; j++) {
+		for (int i = 0; i < 3; i++) {
+			float2 o = float2(float(i) - 1.0, float(j) - 1.0) * src_texel;
+			top = max(top, image.SampleLevel(def_sampler, v_in.uv + o, 0.0).a);
+		}
+	}
+	return float4(a * top, 0.0, 0.0, a);
+}
+
+float opacityAround(float2 uv)
+{
+	float4 w = fine.SampleLevel(def_sampler, uv, 0.0);
+	return saturate(w.r / max(w.a, 0.00001));
+}
+
+// La fuente (image) como si fuera opaca: su alfa entre la opacidad de alrededor
+float4 PSFuseSolid(VertData v_in) : TARGET
+{
+	float4 c = image.SampleLevel(def_sampler, v_in.uv, 0.0);
+	float a = saturate(c.a / max(opacityAround(v_in.uv), 0.02));
+	return float4(c.rgb * (a / max(c.a, 0.00001)), a);
+}
+
 // Gaussiana separable de 25 texels con 13 lecturas; src_texel lleva la dirección
 float4 PSFuseBlur(VertData v_in) : TARGET
 {
@@ -659,37 +692,49 @@ float imageBicubic(float2 uv, float2 texel)
 		    w.y);
 }
 
-// Primera unión: el difuminado ancho (image) cortado a la mitad cierra los huecos, y la forma
-// original (fine) se conserva encima
-float4 PSFuseJoin(VertData v_in) : TARGET
+// Unión en dos pasos, para que se cierren los huecos de hasta la distancia pedida sin importar qué tan
+// gruesas sean las partes: primero la forma crece (se corta bajo, así las orillas salen una sigma) y las
+// partes cercanas se tocan; luego se encoge lo mismo (se corta alto) y queda el cuello entre ellas. 0.1587
+// es lo que vale el difuminado a una sigma de una orilla recta, y 4.13 lo inverso de su pendiente ahí.
+float4 PSFuseGrow(VertData v_in) : TARGET
 {
-	float wide = imageBicubic(v_in.uv, src_texel);
-	float f = max(saturate((wide - 0.5) * fuse_sigma * 2.5066 + 0.5), fine.SampleLevel(def_sampler, v_in.uv, 0.0).a);
+	float f = saturate((imageBicubic(v_in.uv, src_texel) - 0.1587) * max(fuse_sigma * 4.13, 1.0) + 0.5);
 	return float4(f, f, f, f);
 }
 
-// La unión (fine) por su versión suavizada (image): al difuminar el producto y dividirlo entre la
-// suavizada queda el promedio de esta dentro de la forma, que dice qué tan grueso es el trazo ahí
+// La forma original (fine) se conserva encima
+float4 PSFuseJoin(VertData v_in) : TARGET
+{
+	float f = saturate((imageBicubic(v_in.uv, src_texel) - 0.8413) * max(fuse_sigma * 4.13, 1.0) + 0.5);
+	f = max(f, fine.SampleLevel(def_sampler, v_in.uv, 0.0).a);
+	return float4(f, f, f, f);
+}
+
+// La unión (fine) entre su versión suavizada (image). Difuminado, da el promedio armónico de la suavizada
+// dentro de la forma, que dice qué tan grueso es el trazo ahí. Armónico para que manden los valores bajos:
+// con el promedio normal, una pieza grande cerca hacía pasar por grueso a un trazo delgado y lo borraba.
 float4 PSFuseWeight(VertData v_in) : TARGET
 {
-	float f = imageBicubic(v_in.uv, src_texel) * fine.SampleLevel(def_sampler, v_in.uv, 0.0).a;
+	float f = fine.SampleLevel(def_sampler, v_in.uv, 0.0).a / max(imageBicubic(v_in.uv, src_texel), 0.001);
 	return float4(f, f, f, f);
 }
 
 // Campo final: la unión suavizada (image), que redondea esquinas y cuellos por igual. Ese suavizado
-// borraría los trazos delgados, así que ahí el corte baja con el grosor (fuse_tint trae el producto de
-// FuseWeight difuminado) sin salirse de la forma original (fine). El promedio vale 0.75 en una orilla
-// recta y 0.56 en una esquina recta: de ahí para arriba el corte se queda en la mitad.
+// borraría los trazos delgados, así que ahí el corte baja con el grosor (fuse_tint trae el resultado de
+// FuseWeight difuminado) sin salirse de la unión (fine). El promedio vale 0.72 en una orilla
+// recta, que se queda con el corte a la mitad. En un trazo de cualquier grosor el corte queda por debajo
+// de lo que vale la suavizada en su orilla, así que no se adelgaza; en una esquina queda por encima, y se
+// redondea.
 float4 PSFuseField(VertData v_in) : TARGET
 {
 	float f = imageBicubic(v_in.uv, src_texel);
-	float mean = fuse_tint.SampleLevel(def_sampler, v_in.uv, 0.0).a / max(f, 0.00001);
-	float level = lerp(max(mean / 1.5, 0.001), 0.5, smoothstep(0.42, 0.56, mean));
+	float mean = f / max(fuse_tint.SampleLevel(def_sampler, v_in.uv, 0.0).a, 0.00001);
+	float level = clamp(mean * 0.69, 0.001, 0.5);
 	f = max(f, min(fine.SampleLevel(def_sampler, v_in.uv, 0.0).a, 0.5 * f / level));
 	return float4(f, f, f, f);
 }
 
-// Corta el campo a la mitad: distancia a la orilla (r) y cobertura con antialias (a)
+// Corta el campo a la mitad: distancia a la orilla (r), opacidad (g) y cobertura con antialias (a)
 float4 PSFuseCut(VertData v_in) : TARGET
 {
 	float2 uv = v_in.uv;
@@ -698,8 +743,18 @@ float4 PSFuseCut(VertData v_in) : TARGET
 		   image.SampleLevel(def_sampler, uv - float2(src_texel.x, 0.0), 0.0).a;
 	float gy = image.SampleLevel(def_sampler, uv + float2(0.0, src_texel.y), 0.0).a -
 		   image.SampleLevel(def_sampler, uv - float2(0.0, src_texel.y), 0.0).a;
-	float d = clamp((f - 0.5) / max(0.5 * length(float2(gx, gy)), 0.0001), -1000.0, 1000.0);
-	return float4(d, 0.0, 0.0, saturate(d + 0.5));
+	float len = length(float2(gx, gy));
+	float d = clamp((f - 0.5) / max(0.5 * len, 0.0001), -1000.0, 1000.0);
+	// Un pliegue del campo que se acerca a la mitad sin cruzarla no es orilla: se mira 2 px hacia donde
+	// debería estar y, si no la hay, no se dibuja. Sin esto se veía el contorno de las letras ya unidas.
+	float side = f > 0.5 ? 1.0 : -1.0;
+	float2 to_edge = -side * float2(gx, gy) / max(len, 0.0001) * 2.0 * src_texel;
+	if ((image.SampleLevel(def_sampler, uv + to_edge, 0.0).a - 0.5) * side > 0.0)
+		d = side * max(abs(d), 2.0);
+	// De 0.76 para arriba la opacidad sube a 1 antes de tiempo: una sombra suave entre letras opacas la
+	// baja un poco, y las letras se transparentarían dentro del vidrio
+	float o = opacityAround(uv);
+	return float4(d, max(o, smoothstep(0.5, 0.9, o)), 0.0, saturate(d + 0.5));
 }
 
 technique FuseSeed
@@ -711,12 +766,39 @@ technique FuseSeed
 	}
 }
 
+technique FuseMask
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFuseMask(v_in);
+	}
+}
+
+technique FuseSolid
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFuseSolid(v_in);
+	}
+}
+
 technique FuseBlur
 {
 	pass
 	{
 		vertex_shader = VSDefault(v_in);
 		pixel_shader  = PSFuseBlur(v_in);
+	}
+}
+
+technique FuseGrow
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSFuseGrow(v_in);
 	}
 }
 
