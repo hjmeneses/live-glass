@@ -997,6 +997,12 @@ static void tick_capture(struct live_glass *lg)
 		lg->has_bg = false;
 		return;
 	}
+	// Con el filtro apagado no se captura, aunque la fuente se vea. El fondo se da por perdido para que,
+	// al encenderlo, no salga un cuadro con la escena de antes.
+	if (!obs_source_enabled(lg->context)) {
+		lg->has_bg = false;
+		return;
+	}
 	obs_source_t *parent = obs_filter_get_parent(lg->context);
 	if (!parent || (!wanted && !obs_source_showing(parent)))
 		return;
