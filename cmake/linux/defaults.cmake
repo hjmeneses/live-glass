@@ -19,6 +19,9 @@ set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}-${CM
 set(CPACK_GENERATOR "DEB")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "${PLUGIN_EMAIL}")
+# Built against libobs 33 and installed in obs-modules/plugins: older OBS versions cannot load it.
+# Not Breaks: with an older OBS installed, apt would offer to remove OBS
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "obs-studio (>= 33~)")
 set(CPACK_SET_DESTDIR ON)
 
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.25.0 OR NOT CMAKE_CROSSCOMPILING)
